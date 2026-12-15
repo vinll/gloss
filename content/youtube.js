@@ -563,9 +563,12 @@
 
   function applyWhisper(st, from, to, open, segments) {
     const words = [];
+    let broken = false; // 中间跳过了一段（没人说话），下一个片段不能接到前面的词上
     for (const g of segments) {
-      if (g.nsp > 0.6 && g.lp < -0.8) continue; // 这一段多半没人说话
-      let first = true;
+      if (g.nsp > 0.6 && g.lp < -0.8) {
+        broken = true; // 这一段多半没人说话
+        continue;
+      }
       for (const [txt, s, e, p] of g.words) {
         const t = String(txt);
         if (/^\s*(\[_|<\|)/.test(t)) continue; // Whisper 的特殊标记
@@ -573,14 +576,15 @@
         if (!w) continue;
         const ws = from + s * 1000;
         const we = from + e * 1000;
-        // 词片段：前面没有空格的接到上一个词后面（Del + gado → Delgado）
-        if (first || /^\s/.test(t) || !words.length) words.push({ w, s: ws, e: we, p });
+        // 词片段：前面没有空格的接到上一个词后面（Del + gado → Delgado）。
+        // 只看空格，不看分段：Whisper 有时把一个词从中间分到两段里（' ind' | 下一段 'eterm' 'inate'）
+        if (/^\s/.test(t) || !words.length || broken) words.push({ w, s: ws, e: we, p });
         else {
           const last = words[words.length - 1];
           last.w += w;
           last.e = we;
         }
-        first = false;
+        broken = false;
       }
     }
     // 检查一：陷入重复（the idea of the technology, the idea of the technology…）——从重复开始的地方整段截掉
@@ -704,8 +708,8 @@
   // ================= 按视频保存处理结果 =================
   let saveTimer;
   function cacheKey(st) {
-    // :2 = 保留口头语和重复词之后的版本（旧版本删过这些，不再用）
-    if (st.kind === 'asr' && st.wState === 'ok') return `${st.id}:asr:whisper:2`;
+    // :2 = 保留口头语和重复词之后的版本（旧版本删过这些，不再用）；Whisper 的 :3 = 修好跨段断词之后的版本
+    if (st.kind === 'asr' && st.wState === 'ok') return `${st.id}:asr:whisper:3`;
     return `${st.id}:${st.kind}${st.kind === 'asr' ? `:${settings.ytFixAsr ? 'fix' : 'raw'}` : ''}:2`;
   }
   function scheduleSave() {
