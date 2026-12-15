@@ -16,6 +16,7 @@ function h(tag, attrs = {}, ...children) {
 
 let vocab = {};
 let lookups = {}; // 每个词查过几次：{ 词: { n, last } }
+const looked = (w) => (Object.hasOwn(lookups, w) ? lookups[w].n || 0 : 0); // 用 hasOwn：constructor 这类词不能取到原型上的东西
 let queue = [];
 let current = null;
 let revealed = false;
@@ -152,14 +153,21 @@ function speak(text) {
   send('speak', { text });
 }
 
+// 正在提交打分时不接受新的打分：连按两下会给同一个词记两次复习，还会跳过下一张卡片
+let grading = false;
 async function doGrade(g) {
-  if (!current) return;
-  await send('reviewWord', { word: current.word, grade: g });
-  doneCount++;
-  queue.shift();
-  vocab = await send('getVocab');
-  renderCard();
-  updateCounts();
+  if (!current || grading) return;
+  grading = true;
+  try {
+    await send('reviewWord', { word: current.word, grade: g });
+    doneCount++;
+    queue.shift();
+    vocab = await send('getVocab');
+    renderCard();
+    updateCounts();
+  } finally {
+    grading = false;
+  }
 }
 
 document.addEventListener('keydown', (e) => {
@@ -196,7 +204,7 @@ function renderList() {
         stageDots(v),
         h('div', { class: next === '待复习' ? 'due' : '' }, next),
         h('div', { class: 'added' }, `${fmtDate(v.addedAt)}加入`),
-        lookups[v.word]?.n ? h('div', { class: lookups[v.word].n >= 3 ? 'looks many' : 'looks', title: '在网页或字幕里弹出这个词的次数' }, `查过 ${lookups[v.word].n} 次`) : null,
+        looked(v.word) ? h('div', { class: looked(v.word) >= 3 ? 'looks many' : 'looks', title: '在网页或字幕里弹出这个词的次数' }, `查过 ${looked(v.word)} 次`) : null,
         h('button', { class: 'del', onclick: async () => { if (confirm(`从生词本删除 “${v.word}”？`)) { await send('removeWord', { word: v.word }); await reload(); } } }, '删除')));
   })));
 }
@@ -207,7 +215,7 @@ $('export').onclick = () => {
   for (const v of Object.values(vocab)) {
     const ctxs = (v.contexts || []).filter((c) => c.sentence);
     for (const c of ctxs.length ? ctxs : [{}]) {
-      rows.push([v.word, v.phonetic, v.meaning, lookups[v.word]?.n || 0, c.sentence || '', c.gloss || '', c.time ? new Date(c.time).toLocaleString() : '',
+      rows.push([v.word, v.phonetic, v.meaning, looked(v.word), c.sentence || '', c.gloss || '', c.time ? new Date(c.time).toLocaleString() : '',
         c.url || '', new Date(v.addedAt).toLocaleString()]);
     }
   }

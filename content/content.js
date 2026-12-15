@@ -301,6 +301,11 @@
     }
     const p = port;
     p.onAbort = () => onError(null); // 弹窗关闭或被新的划词替换
+    p.onDisconnect.addListener(() => {
+      if (p !== port) return;
+      port = null;
+      onError('连接中断了，请重新选一次');
+    });
     p.onMessage.addListener((m) => {
       if (p !== port) return;
       if (m.type === 'delta') {
@@ -726,7 +731,7 @@
 
   // ================= 网页生词高亮 =================
   const SKIP_SELECTOR =
-    'script,style,noscript,textarea,input,select,option,code,pre,kbd,samp,svg,math,ell-hl,ell-popup-host,gloss-yt,[contenteditable=""],[contenteditable="true"]';
+    'script,style,noscript,textarea,input,select,option,code,pre,kbd,samp,svg,math,ell-hl,ell-popup-host,gloss-yt,[contenteditable=""],[contenteditable="true"],[contenteditable="plaintext-only"]';
   let termMap = {};
   let glossMap = {};
   let regex = null;
@@ -743,10 +748,11 @@
 
   function acceptText(n, re = regex) {
     if (n.data.length < 2 || !re) return false;
-    re.lastIndex = 0;
-    if (!re.test(n.data)) return false;
+    // 先看位置再跑正则：脚本、样式里的大段文字跑一遍大正则很慢
     const p = n.parentElement;
-    return !!p && !p.closest(SKIP_SELECTOR);
+    if (!p || p.closest(SKIP_SELECTOR)) return false;
+    re.lastIndex = 0;
+    return re.test(n.data);
   }
 
   function collect(root, out, re = regex) {
@@ -755,8 +761,14 @@
       return;
     }
     if (root.nodeType !== 1 || root.closest(SKIP_SELECTOR)) return;
-    const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: (n) => (acceptText(n, re) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP),
+    // 遇到脚本、样式、代码块、可编辑区域整棵跳过，不进去逐个文字节点检查
+    const tw = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => {
+        if (n.nodeType === 1) return n.matches(SKIP_SELECTOR) || n.isContentEditable ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+        if (n.data.length < 2) return NodeFilter.FILTER_SKIP;
+        re.lastIndex = 0;
+        return re.test(n.data) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+      },
     });
     let n;
     while ((n = tw.nextNode())) out.push(n);
@@ -905,9 +917,10 @@
     for (const p of parents) p?.normalize();
     const added = Object.keys(termMap).filter((k) => !Object.hasOwn(prevTerms, k));
     const addedRe = buildRegex(added);
-    if (!addedRe || !document.body) return;
-    observing = true;
+    // 不管有没有新词都要恢复监听（只删了词时以前会直接返回，之后动态加载的内容就再也不高亮）
+    if (regex) observing = true;
     resumeObserver();
+    if (!addedRe || !document.body) return;
     const nodes = [];
     collect(document.body, nodes, addedRe);
     enqueue(nodes);

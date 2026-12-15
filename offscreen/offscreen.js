@@ -49,16 +49,21 @@ async function play({ text, url, voice, speed }) {
   const parts = chunks(text);
   const get = (i) => fetchAudio(url, { input: parts[i], voice, speed }, job.ctrl.signal);
   let next = get(0);
+  // 提前合成好的下一段：中途停止时回收它的音频，被中止的请求也不要留成未处理的报错
+  const dropNext = () => next?.then((u) => URL.revokeObjectURL(u), () => {});
   for (let i = 0; i < parts.length; i++) {
     const src = await next; // 第一段失败会抛出，让后台改用系统语音
-    if (i + 1 < parts.length) next = get(i + 1);
-    if (job.ctrl.signal.aborted) return;
+    next = i + 1 < parts.length ? get(i + 1) : null;
+    if (job.ctrl.signal.aborted) {
+      URL.revokeObjectURL(src);
+      return dropNext();
+    }
     try {
       await playUrl(src, job);
     } finally {
       URL.revokeObjectURL(src);
     }
-    if (job.ctrl.signal.aborted) return;
+    if (job.ctrl.signal.aborted) return dropNext();
   }
   if (current === job) current = null;
 }

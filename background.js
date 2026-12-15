@@ -145,7 +145,8 @@ function ytCall(fn) {
   const run = ytQueue.then(async () => {
     const s = ytAiSettings(await getSettings());
     if (!aiReady(s)) throw new Error('字幕用的 AI 接口还没设置好');
-    return fn(s);
+    // 2 分钟没回就放弃：一个请求卡住会让所有标签页的字幕都排队等着
+    return fn(s, AbortSignal.timeout(120000));
   });
   ytQueue = run.catch(() => {});
   return run;
@@ -188,9 +189,9 @@ function whisperRun(pcmB64, prompt) {
     fd.append('prompt', `Um, uh, so, you know, I- I mean, it's, it's like, hmm. ${String(prompt || '').slice(0, 160)}`);
     let res;
     try {
-      res = await fetch(`${s.whisperUrl.replace(/\/+$/, '')}/inference`, { method: 'POST', body: fd });
-    } catch {
-      throw new Error('连不上本机 Whisper（Gloss 语音识别）');
+      res = await fetch(`${s.whisperUrl.replace(/\/+$/, '')}/inference`, { method: 'POST', body: fd, signal: AbortSignal.timeout(60000) });
+    } catch (e) {
+      throw new Error(e?.name === 'TimeoutError' ? '本机 Whisper 一分钟没有回应' : '连不上本机 Whisper（Gloss 语音识别）');
     }
     if (!res.ok) throw new Error(`Whisper 出错：${res.status}`);
     const j = await res.json();
@@ -220,13 +221,19 @@ async function ytCacheGet(key) {
   const k = `yt:${key}`;
   return (await chrome.storage.local.get(k))[k] || null;
 }
-async function ytCacheSet(key, data) {
-  const k = `yt:${key}`;
-  const { [YT_INDEX]: index = [] } = await chrome.storage.local.get(YT_INDEX);
-  const next = [k, ...index.filter((x) => x !== k)];
-  const drop = next.splice(60);
-  await chrome.storage.local.set({ [k]: data, [YT_INDEX]: next });
-  if (drop.length) await chrome.storage.local.remove(drop);
+// 几个标签页同时保存时排队写，免得互相覆盖索引、留下永远删不掉的旧缓存
+let ytCacheWrite = Promise.resolve();
+function ytCacheSet(key, data) {
+  const run = ytCacheWrite.then(async () => {
+    const k = `yt:${key}`;
+    const { [YT_INDEX]: index = [] } = await chrome.storage.local.get(YT_INDEX);
+    const next = [k, ...index.filter((x) => x !== k)];
+    const drop = next.splice(60);
+    await chrome.storage.local.set({ [k]: data, [YT_INDEX]: next });
+    if (drop.length) await chrome.storage.local.remove(drop);
+  });
+  ytCacheWrite = run.catch(() => {});
+  return run;
 }
 
 // ---------- 查询次数 ----------
@@ -239,7 +246,8 @@ function countLookup(key) {
   const run = lookupWrite.then(async () => {
     const all = await getLookups();
     const now = Date.now();
-    const cur = all[key] || { n: 0, last: 0 };
+    // 用 hasOwn：查 constructor、toString 这类词时，all[key] 会取到对象原型上的东西
+    const cur = Object.hasOwn(all, key) ? all[key] : { n: 0, last: 0 };
     if (now - cur.last >= 30000) cur.n++;
     cur.last = now;
     all[key] = cur;
@@ -281,27 +289,50 @@ const handlers = {
     const text = await chat(s, prompts.sentence('Hello, world!'), { maxTokens: 20 });
     return { text, ms: Date.now() - t0 };
   },
-  ytSegment: ({ title, text, fix }) => ytCall((s) => chat(s, prompts.ytSegment(title, text, fix), { maxTokens: Math.round(text.split(' ').length * 2.2) + 120 })),
+  ytSegment: ({ title, text, fix }) =>
+    ytCall((s, signal) => chat(s, prompts.ytSegment(title, text, fix), { signal, maxTokens: Math.round(text.split(' ').length * 2.2) + 120 })),
   async ytTranslate({ title, context, lines }) {
-    const raw = await ytCall((s) => chat(s, prompts.ytTranslate(title, context, lines), { maxTokens: 90 * lines.length + 80 }));
-    return parseJSONObject(raw);
+    const raw = await ytCall((s, signal) => chat(s, prompts.ytTranslate(title, context, lines), { signal, maxTokens: 90 * lines.length + 80 }));
+    const obj = parseJSONObject(raw);
+    // 一条能用的译文都没有（JSON 坏了、被截断）：当成失败，让字幕那边过一会儿重试，别把空译文存下来
+    if (!Object.values(obj).some((v) => typeof v === 'string' && v.trim())) throw new Error('翻译结果格式不对');
+    return obj;
   },
   whisper: ({ pcm, prompt }) => whisperRun(pcm, prompt),
   whisperHealth: () => whisperHealth(),
   ytCacheGet: ({ key }) => ytCacheGet(key),
   ytCacheSet: ({ key, data }) => ytCacheSet(key, data),
   getVoices: () => new Promise((r) => chrome.tts.getVoices(r)),
-  openPage: ({ page }) =>
-    page === 'options' ? chrome.runtime.openOptionsPage() : chrome.tabs.create({ url: chrome.runtime.getURL(`${page}/${page}.html`) }),
+  openPage: ({ page }) => {
+    if (page === 'options') return chrome.runtime.openOptionsPage();
+    if (page === 'review') return chrome.tabs.create({ url: chrome.runtime.getURL('review/review.html') });
+    throw new Error('不认识的页面');
+  },
 };
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+// 网页里的脚本（content script，sender.tab 有值）用不到、也不该拿到的：
+// 整本生词本、查询次数、复习打分、测试接口、语音列表——这些只给插件自己的页面（设置页、生词本、工具栏小窗）
+const EXTENSION_ONLY = new Set(['getVocab', 'getLookups', 'reviewWord', 'testApi', 'getVoices', 'kokoroHealth']);
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.target === 'offscreen') return false;
   const h = handlers[msg?.type];
   if (!h) return false;
+  const fromPage = !!sender?.tab && !String(sender.url || '').startsWith(chrome.runtime.getURL(''));
+  if (fromPage && EXTENSION_ONLY.has(msg.type)) {
+    sendResponse({ ok: false, error: '没有权限' });
+    return false;
+  }
   Promise.resolve()
     .then(() => h(msg))
-    .then((data) => sendResponse({ ok: true, data }), (e) => sendResponse({ ok: false, error: e.message }));
+    .then((data) => {
+      // 设置发给网页里的脚本时去掉 API Key：它们只需要知道 AI 能不能用（aiReady），不需要 Key 本身
+      if (fromPage && msg.type === 'getSettings') {
+        const { apiKey, ytApiKey, ...rest } = data;
+        data = rest;
+      }
+      sendResponse({ ok: true, data });
+    }, (e) => sendResponse({ ok: false, error: e.message }));
   return true;
 });
 
@@ -334,7 +365,7 @@ chrome.runtime.onConnect.addListener((port) => {
         full += t;
         post({ type: 'delta', text: t });
       }
-      cacheSet(key, full);
+      if (full.trim()) cacheSet(key, full); // 空结果不缓存，下次再查会重新请求
       post({ type: 'done', text: full });
     } catch (e) {
       if (!ctrl.signal.aborted) post({ type: 'error', message: e.message });

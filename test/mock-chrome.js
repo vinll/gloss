@@ -23,7 +23,9 @@
       sendMessage(msg, cb) {
         return new Promise((res) => {
           const done = (r) => { cb && cb(r); res(r); };
-          for (const f of msgListeners) if (f(msg, {}, done) === true) return;
+          // 测试用：消息里带 __sender 时，假装是从那个来源发的（比如网页里的脚本 { tab: {}, url: 'https://…' }）
+          const sender = msg.__sender || {};
+          for (const f of msgListeners) if (f(msg, sender, done) === true) return;
           done(undefined);
         });
       },

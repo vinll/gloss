@@ -16,7 +16,8 @@
   const parse = (url) => {
     try {
       const u = new URL(url, location.href);
-      return u.pathname.endsWith('/api/timedtext') && u.searchParams.get('v') ? u : null;
+      // 只认 YouTube 自己的字幕地址：之后会带着登录信息去请求它
+      return u.origin === location.origin && u.pathname.endsWith('/api/timedtext') && u.searchParams.get('v') ? u : null;
     } catch {
       return null;
     }
@@ -27,13 +28,20 @@
     seenCount++;
     const v = u.searchParams.get('v');
     const old = seen.get(v);
-    if (!old || u.searchParams.has('pot') || !new URL(old).searchParams.has('pot')) seen.set(v, u.href);
+    if (!old || u.searchParams.has('pot') || !new URL(old).searchParams.has('pot')) {
+      seen.delete(v);
+      seen.set(v, u.href);
+      while (seen.size > 10) seen.delete(seen.keys().next().value); // 只留最近 10 个视频
+    }
   };
   const keepBody = (url, text) => {
     const u = parse(url);
     if (!u || !text) return;
     const v = u.searchParams.get('v');
-    bodies.set(v, [...(bodies.get(v) || []).slice(-5), { url: u.href, text }]);
+    const list = [...(bodies.get(v) || []).slice(-2), { url: u.href, text }];
+    bodies.delete(v);
+    bodies.set(v, list);
+    while (bodies.size > 5) bodies.delete(bodies.keys().next().value); // 只留最近 5 个视频，每个最多 3 份
   };
 
   const origFetch = window.fetch;
@@ -140,6 +148,8 @@
     if (adNow) return { error: 'notready' }; // 广告放完再试
     const wasOn = ccOn();
     const before = seen.get(videoId);
+    // 等字幕请求要好几秒：这期间切了视频或开始放广告，就停下，别去点新视频的字幕按钮
+    const gone = () => player()?.getVideoData?.()?.video_id !== videoId || p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting');
     try {
       p.loadModule?.('captions');
       p.setOption?.('captions', 'track', { languageCode: track.languageCode });
@@ -152,11 +162,12 @@
       }
       return false;
     };
-    if (!(await changed(5000)) && !ccOn()) {
+    if (!(await changed(5000)) && !ccOn() && !gone()) {
       ccButton()?.click();
       await changed(5000);
     }
     await sleep(300); // 等播放器的那次请求收完，好用它的内容
+    if (gone()) return { error: 'notready' }; // 字幕那边会在广告后重试；切了视频的话它已经不要这个结果了
     let json = '';
     if (seen.has(videoId)) {
       json = await tryFetch(retarget(seen.get(videoId), track));
@@ -308,18 +319,24 @@
     const sb = origAdd.apply(this, arguments);
     if (/^audio\/webm/i.test(String(mime))) {
       audioBufs.push({ sb, vid: '', inits: [], clusters: [], pending: new Uint8Array(0), initOpen: false, scale: 1e6 });
-      if (audioBufs.length > 6) audioBufs.shift();
+      if (audioBufs.length > 3) audioBufs.shift();
     }
     return sb;
   };
   const origAppend = SourceBuffer.prototype.appendBuffer;
   SourceBuffer.prototype.appendBuffer = function (data) {
     const ab = audioBufs.find((a) => a.sb === this);
-    if (ab) {
+    // 放广告时追加的是广告的声音，不截（否则可能顶掉正片开头的音频）
+    if (ab && !adShowing()) {
       try {
-        // 放广告时追加的不算正片（广告的声音会进别的缓冲区，或者在这里被标成广告的视频）
-        if (!adShowing()) ab.vid = player()?.getVideoData?.()?.video_id || ab.vid;
-        feed(ab, toU8(data));
+        const vid = player()?.getVideoData?.()?.video_id;
+        // 同一个缓冲区换成了另一个视频：之前截的都不要了
+        if (vid && ab.vid && vid !== ab.vid) Object.assign(ab, { inits: [], clusters: [], pending: new Uint8Array(0), initOpen: false });
+        if (vid) ab.vid = vid;
+        if (!unwanted.has(ab.vid)) {
+          feed(ab, toU8(data));
+          prune(ab);
+        }
       } catch {}
     }
     return origAppend.apply(this, arguments);
@@ -327,13 +344,19 @@
   const origAbort = SourceBuffer.prototype.abort;
   SourceBuffer.prototype.abort = function () {
     const ab = audioBufs.find((a) => a.sb === this);
-    if (ab) {
-      ab.pending = new Uint8Array(0);
-      ab.initOpen = false;
-    }
+    // 拖动进度条时播放器会 abort。已经收全、只是还没等到第一块音频的初始化数据要留着，后面的音频块都靠它解码
+    if (ab && !ab.initOpen) ab.pending = new Uint8Array(0);
     return origAbort.apply(this, arguments);
   };
 
+  // 不需要听写的视频（有作者上传的字幕、关了 Whisper）：字幕脚本告诉这里，就不再截它的声音
+  const unwanted = new Set();
+  // 只留播放位置往前 60 秒以后的音频：Whisper 从播放位置附近往后听写，更早的用不上；再加上总数上限
+  function prune(ab) {
+    const now = (player()?.querySelector('video')?.currentTime || 0) * 1000;
+    ab.clusters = ab.clusters.filter((c) => c.t >= now - 60000);
+    if (ab.clusters.length > 120) ab.clusters.splice(0, ab.clusters.length - 120);
+  }
   const audioOf = (videoId) => [...audioBufs].reverse().find((a) => a.vid === videoId && a.clusters.length);
   function sortedClusters(ab) {
     const cs = [...ab.clusters].sort((x, y) => x.t - y.t);
@@ -378,7 +401,12 @@
   window.addEventListener('message', (e) => {
     if (e.source !== window) return;
     const d = e.data;
-    if (d?.type === 'gloss-yt-audio-info') {
+    if (d?.type === 'gloss-yt-audio-off') {
+      // 这个视频不用听写：清掉已经截的，之后也不截
+      unwanted.add(d.videoId);
+      if (unwanted.size > 50) unwanted.delete(unwanted.values().next().value);
+      for (const ab of audioBufs) if (ab.vid === d.videoId) ab.clusters = [];
+    } else if (d?.type === 'gloss-yt-audio-info') {
       const ranges = audioRanges(d.videoId);
       window.postMessage({ type: 'gloss-yt-audio', id: d.id, ok: ranges.length > 0, ranges }, location.origin);
     } else if (d?.type === 'gloss-yt-audio-get') {

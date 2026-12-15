@@ -95,14 +95,45 @@ function showEngine() {
 }
 $('ttsEngine').addEventListener('change', showEngine);
 
-async function init() {
-  const s = await getSettings();
-  for (const k of fields) {
+// 表单上次和存储同步时的值：保存时只提交和它不一样的项。
+// 不然设置页开着时，在播放器菜单或工具栏小窗里改过的开关，会被这里整张表单的旧值盖回去
+let shown = {};
+function fill(s, keys = fields) {
+  for (const k of keys) {
     const el = $(k);
     if (!el) continue;
+    shown[k] = s[k];
+    if (el === document.activeElement) continue; // 正在输入的框不打断
     if (el.type === 'checkbox') el.checked = s[k];
     else el.value = s[k];
   }
+}
+async function savePatch() {
+  const now = read();
+  const patch = {};
+  for (const k of Object.keys(now)) if (now[k] !== shown[k]) patch[k] = now[k];
+  if (!Object.keys(patch).length) return false;
+  Object.assign(shown, patch);
+  await saveSettings(patch);
+  return true;
+}
+// 别的地方（播放器菜单、工具栏小窗、另一个设置页）改了设置：把变了的项同步到表单上
+chrome.storage.onChanged.addListener((changes) => {
+  if (!changes.settings?.newValue) return;
+  const s = { ...DEFAULT_SETTINGS, ...changes.settings.newValue };
+  const changed = fields.filter((k) => s[k] !== shown[k]);
+  if (!changed.length) return;
+  fill(s, changed);
+  syncPreset();
+  syncYtPreset();
+  showYtAi();
+  showColor();
+  showEngine();
+});
+
+async function init() {
+  const s = await getSettings();
+  fill(s);
   $('rateLabel').textContent = `${s.speechRate} 倍`;
   syncPreset();
   syncYtPreset();
@@ -146,7 +177,7 @@ $('ytAi').addEventListener('change', showYtAi);
 // 改动自动保存：开关、下拉框改了立刻存，输入框停止输入 0.5 秒后存
 let toastTimer;
 async function save() {
-  await saveSettings(read());
+  if (!(await savePatch())) return;
   $('toast').classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => $('toast').classList.remove('show'), 1200);
@@ -166,7 +197,7 @@ for (const k of fields) {
 
 function testButton(btn, out, yt) {
   $(btn).onclick = async () => {
-    await saveSettings(read());
+    await savePatch();
     const r = $(out);
     r.className = 'hint';
     r.textContent = '测试中…';
@@ -186,7 +217,7 @@ testButton('testApi', 'testResult', false);
 testButton('ytTestApi', 'ytTestResult', true);
 
 $('testVoice').onclick = async () => {
-  await saveSettings(read());
+  await savePatch();
   send('speak', { text: 'Hello! This is how I sound.' });
 };
 

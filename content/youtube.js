@@ -134,8 +134,9 @@
     const N = st.words.length;
     // 正在播放的地方还没断好（屏幕上是原始字幕）时用小块，几秒就能出来；往后提前做的用大块，省请求
     const size = st.words[start].t <= nowMs() + 4000 ? 45 : 110;
-    // 用 Whisper 时只补它放弃的那一段，不越过去替它做后面还没听写的部分
-    const mine = (i) => st.wState !== 'ok' || st.wcov.some(([a, b]) => st.words[i].t >= a && st.words[i].t < b);
+    // 用 Whisper 时只补它放弃的那一段（或早于现存音频、它听写不了的部分），不越过去替它做后面还没听写的
+    const audioFrom = st.audioRanges?.[0]?.[0];
+    const mine = (i) => st.wState !== 'ok' || st.wcov.some(([a, b]) => st.words[i].t >= a && st.words[i].t < b) || (audioFrom != null && st.words[i].t < audioFrom - 1000);
     let limit = start;
     while (limit < N && limit - start < size && !st.covered[limit] && mine(limit)) limit++;
     const chunk = st.words.slice(start, limit);
@@ -217,13 +218,16 @@
     const idx = [];
     for (let i = i0; i < st.sents.length && idx.length < size && st.sents[i].zh == null; i++) idx.push(i);
     const context = st.sents.slice(Math.max(0, i0 - 2), i0).map((x) => x.en);
-    const res = await send('ytTranslate', { title: st.title, context, lines: idx.map((i) => st.sents[i].en) });
+    // 记住句子对象本身，不记下标：等翻译的这几秒里 Whisper 可能插入、重排句子，下标会对不上
+    const targets = idx.map((i) => st.sents[i]);
+    const res = await send('ytTranslate', { title: st.title, context, lines: targets.map((x) => x.en) });
     if (!res?.ok) throw new Error(res?.error || 'AI 没有响应');
     if (st !== V) return;
     const obj = res.data || {};
-    idx.forEach((i, k) => {
+    targets.forEach((x, k) => {
       const z = obj[k + 1] ?? obj[String(k + 1)];
-      st.sents[i].zh = typeof z === 'string' ? z.trim() : '';
+      if (typeof z === 'string' && z.trim()) x.zh = z.trim();
+      else if ((x.tries = (x.tries || 0) + 1) >= 2) x.zh = ''; // 漏翻的再试一次，还不行才放弃
     });
   }
 
@@ -276,11 +280,15 @@
     let k;
     // 眼前 8 秒先断句，眼前 30 秒先翻译，然后再往后铺（断一块要好几秒，播放也在往前走，窗口不能太大）
     const seg = asr && V.wState === 'off'; // 用 Whisper 听写时，不再让 AI 按文字断句纠错
-    // 例外：Whisper 听写过、但结果没通过检查被放弃的地方（重复、对不上），交给 AI 按自动字幕断句翻译，免得那几句没有中文
+    // 例外：Whisper 听写过、但结果没通过检查被放弃的地方（重复、对不上），交给 AI 按自动字幕断句翻译，免得那几句没有中文。
+    // 还有早于现存音频的地方（往回拖到没听写过的位置，那段声音已经清掉了），Whisper 也做不了，一样交给 AI
     const gap = (from, until) => {
       if (!asr || V.wState !== 'ok') return -1;
+      const audioFrom = V.audioRanges?.[0]?.[0];
       for (let i = from; i < V.words.length && V.words[i].t <= until; i++) {
-        if (!V.covered[i] && V.wcov.some(([a, b]) => V.words[i].t >= a && V.words[i].t < b)) return i;
+        if (V.covered[i]) continue;
+        const t = V.words[i].t;
+        if (V.wcov.some(([a, b]) => t >= a && t < b) || (audioFrom != null && t < audioFrom - 1000)) return i;
       }
       return -1;
     };
@@ -297,7 +305,7 @@
 
   async function pump() {
     const st = V;
-    if (!st || st.busy || !settings?.ytAiReady || Date.now() < st.retryAt) return;
+    if (!st?.ready || st.busy || !settings?.ytAiReady || Date.now() < st.retryAt) return;
     st.busy = true;
     try {
       for (let task; st === V && alive() && (task = nextTask()); ) {
@@ -351,6 +359,8 @@
     });
   }
 
+  const audioOff = (st) => window.postMessage({ type: 'gloss-yt-audio-off', videoId: st.id }, location.origin);
+
   function addCov(st, a, b) {
     if (b <= a) return;
     const all = [...st.wcov, [a, b]].sort((x, y) => x[0] - y[0]);
@@ -366,6 +376,7 @@
   // 自动字幕的逐词时间里，找 t 之前 4 秒内最长的停顿，返回停顿后那个词开始前一点
   function pauseBefore(st, t) {
     const w = st.words;
+    if (w.length < 2) return t; // 几乎没有自动字幕（纯音乐等）
     let best = -1;
     let gap = 0;
     for (let i = Math.max(1, wordIndexAt(t)); i > 0 && w[i].t > t - 4000; i--) {
@@ -412,7 +423,16 @@
     if (st !== V) return;
     if (!got?.ok) throw new Error('取不到这段声音');
     const audio = await new OfflineAudioContext(1, 1, 16000).decodeAudioData(got.buffer);
-    const data = audio.getChannelData(0);
+    // 解码结果保留原来的声道数（YouTube 多是立体声）：各声道平均混成单声道，免得左右分声道的访谈漏掉一个人
+    let data = audio.getChannelData(0);
+    if (audio.numberOfChannels > 1) {
+      const mix = new Float32Array(data.length);
+      for (let c = 0; c < audio.numberOfChannels; c++) {
+        const ch = audio.getChannelData(c);
+        for (let i = 0; i < ch.length; i++) mix[i] += ch[i] / audio.numberOfChannels;
+      }
+      data = mix;
+    }
     const i0 = Math.max(0, Math.round((job.from - got.startMs) * 16));
     const i1 = Math.min(data.length, Math.round((job.to - got.startMs) * 16));
     const to = got.startMs + i1 / 16;
@@ -661,7 +681,7 @@
 
   async function whisperPump() {
     const st = V;
-    if (!st || st.kind !== 'asr' || st.wState !== 'ok' || st.wbusy || adShowing() || Date.now() < st.wRetryAt) return;
+    if (!st?.ready || st.kind !== 'asr' || st.wState !== 'ok' || st.wbusy || adShowing() || Date.now() < st.wRetryAt) return;
     st.wbusy = true;
     try {
       for (;;) {
@@ -673,12 +693,14 @@
           st.wNoAudio ??= Date.now();
           if (!st.wSeen && !video()?.paused && Date.now() - st.wNoAudio > 12000) {
             st.wState = 'off';
+            audioOff(st);
             setStatus('没截到视频声音，改用 AI 按文字纠错', 6000);
             pump();
           }
           break;
         }
         st.wSeen = true;
+        st.audioRanges = info.ranges;
         const job = pickWhisperJob(st, info.ranges);
         if (!job) break;
         // 已经领先 20 秒以上，而翻译正在跑：先让翻译用显卡，免得两边一起慢
@@ -697,6 +719,7 @@
       st.wRetryAt = Date.now() + 5000;
       if (st.wFails >= 3) {
         st.wState = 'off';
+        audioOff(st);
         setStatus(`本机 Whisper 出错，改用 AI 按文字纠错：${e.message}`, 8000, true);
         pump();
       }
@@ -732,7 +755,9 @@
   const videoIdNow = () => (location.pathname === '/watch' ? new URLSearchParams(location.search).get('v') : null);
 
   async function load(videoId) {
-    const st = { log: [], id: videoId, kind: '', title: '', words: [], raw: [], sents: [], covered: new Uint8Array(0), busy: false, error: '', retryAt: 0, ver: 0, wState: 'off', wcov: [], wRetryAt: 0 };
+    // ready：字幕取到、之前存的结果也恢复完之后才置 true，在那之前定时检查不能提前开始断句、翻译、听写
+    // cfg：加载时用的设置，设置变了（包括在 G 菜单里改的）就按新设置重新加载
+    const st = { log: [], id: videoId, kind: '', title: '', words: [], raw: [], sents: [], covered: new Uint8Array(0), busy: false, error: '', retryAt: 0, ver: 0, wState: 'off', wcov: [], wRetryAt: 0, ready: false, cfg: cfgOf(settings) };
     V = st;
     mount();
     render();
@@ -792,6 +817,8 @@
         });
       }
     }
+    st.ready = true; // 之前存的结果恢复完了，可以开始处理
+    if (st.wState !== 'ok') audioOff(st); // 不用 Whisper（有作者字幕、关了、没在运行）：不必再截这个视频的声音
     st.ver++;
     render();
     if (!settings.ytAiReady) {
@@ -814,7 +841,7 @@
   }
 
   // ================= 显示 =================
-  let root, boxEl, enEl, zhEl, statusEl, btnEl, statusTimer;
+  let root, boxEl, enEl, zhEl, statusEl, btnEl, statusTimer, resizeObs, observedPlayer;
   let shownKey = '';
 
   function mount() {
@@ -840,7 +867,13 @@
         if (!e.composedPath().includes(root)) clearSubtitleSelection();
       }, true);
       zhEl.addEventListener('click', onSentenceClick);
-      new ResizeObserver(() => sizeFont()).observe(player);
+      resizeObs = new ResizeObserver(() => sizeFont());
+    }
+    // 切视频时 YouTube 可能重建播放器节点：换了就重新监听它的大小
+    if (observedPlayer !== player) {
+      resizeObs.disconnect();
+      resizeObs.observe(player);
+      observedPlayer = player;
     }
     if (root.parentNode !== player) player.append(root);
     player.classList.toggle('gloss-yt-on', visible);
@@ -1163,6 +1196,10 @@
       .some((d) => d && (host === d || host.endsWith(`.${d}`)));
   }
 
+  // 这些设置变了，当前视频要按新设置重新处理
+  const RELOAD_KEYS = ['ytFixAsr', 'ytWhisper', 'whisperUrl', 'ytAi', 'ytApiBase', 'ytModel', 'ytAiReady'];
+  const cfgOf = (s) => RELOAD_KEYS.map((k) => String(s?.[k])).join('|');
+
   let lastId = null;
   function check() {
     if (!alive() || !settings) return;
@@ -1193,12 +1230,11 @@
     setInterval(check, 1000);
     chrome.storage.onChanged.addListener(async (changes) => {
       if (!changes.settings || !alive()) return;
-      const prev = settings;
       const r = await send('getSettings');
       if (!r?.ok) return;
       settings = r.data;
-      const reload = ['ytFixAsr', 'ytWhisper', 'whisperUrl', 'ytAi', 'ytApiBase', 'ytModel', 'ytAiReady'].some((k) => prev[k] !== settings[k]);
-      if (reload && lastId) lastId = null; // 下一次检查时按新设置重新加载
+      // 和当前视频加载时用的设置比：G 菜单里改开关时 settings 已经先改了，拿它当“之前”会发现不了变化
+      if (V && V.cfg !== cfgOf(settings) && lastId) lastId = null; // 下一次检查时按新设置重新加载
       check();
       renderMenu();
     });
