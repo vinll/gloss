@@ -1,0 +1,4 @@
+.DS_Store
+*.log
+*.part
+__pycache__/

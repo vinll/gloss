@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="../ui/base.css">
+  <style>
+    body { width: 288px; background: var(--card); }
+    .wrap { padding: 16px; }
+    .top { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+    .top img { width: 34px; height: 34px; margin: -3px -2px -3px -3px; }
+    .top b { font: 600 17px/1 var(--serif); }
+    .top .sp { flex: 1; }
+    .icon { width: 30px; height: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: none; color: var(--muted); }
+    .icon:hover { background: var(--line2); color: var(--text); }
+    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+    .stat { background: var(--bg); border-radius: 10px; padding: 10px 12px; }
+    .stat b { display: block; font: 600 26px/1.15 var(--serif); }
+    .stat span { color: var(--muted); font-size: 12px; }
+    .stat.due b { color: var(--accent); }
+    .btns { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+    .btns button { padding: 8px 14px; }
+    .toggles { margin-top: 12px; border-top: 1px solid var(--line2); }
+    .toggles label { display: flex; align-items: center; justify-content: space-between; padding: 10px 0 0; font-size: 13px; cursor: pointer; }
+    .tip { margin-top: 12px; font-size: 12px; color: var(--warn); background: var(--line2); border-radius: 8px; padding: 8px 10px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <img src="../icons/icon48.png" alt="">
+    <b>Gloss</b>
+    <span class="sp"></span>
+    <button class="icon" id="options" title="设置" aria-label="设置">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+    </button>
+  </div>
+  <div class="stats">
+    <div class="stat due"><b id="due">0</b><span>待复习</span></div>
+    <div class="stat"><b id="total">0</b><span>生词</span></div>
+  </div>
+  <div class="btns">
+    <button class="primary" id="review">开始复习</button>
+    <button id="list">生词本</button>
+  </div>
+  <div class="toggles">
+    <label for="trigger">划词自动弹出 <input type="checkbox" class="switch" id="trigger"></label>
+    <label for="highlight">网页生词高亮 <input type="checkbox" class="switch" id="highlight"></label>
+  </div>
+  <div class="tip" id="tip" hidden>还没设置 AI 接口，句中意思和翻译暂不可用</div>
+</div>
+<script type="module" src="popup.js"></script>
+</body>
+</html>

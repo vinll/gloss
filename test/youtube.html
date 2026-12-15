@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>YouTube 字幕测试（模拟播放器）</title>
+  <!-- 由测试服务器在 /watch?v=TEST 提供；?mode=asr 只给自动字幕，?ai=real 用本机 Ollama 真模型；
+       ?v=BAKERY&audio=fake 用一段 55 秒的测试语音模拟播放器缓冲区（领先 ?lead= 秒，默认 40），测本机 Whisper 听写；
+       ?v=AMODEI&audio=replay 回放一次真实对比测试里 Whisper 的输出（含重复循环和开头乱猜），测插件的检查 -->
+  <link rel="stylesheet" href="/content/content.css">
+  <link rel="stylesheet" href="/content/youtube.css">
+  <style>
+    body { font: 15px/1.6 -apple-system, sans-serif; margin: 24px; background: #0f0f0f; color: #eee; }
+    #movie_player { position: relative; width: 960px; height: 540px; background: linear-gradient(135deg, #1e293b, #0f172a); overflow: hidden; }
+    #movie_player video { position: absolute; inset: 0; width: 100%; height: 100%; }
+    .ytp-caption-window-container { position: absolute; bottom: 60px; width: 100%; text-align: center; color: yellow; }
+    .ytp-chrome-bottom { position: absolute; left: 0; right: 0; bottom: 0; height: 48px; display: flex; justify-content: flex-end; background: rgba(0,0,0,.4); }
+    .ytp-right-controls { display: flex; }
+    .ytp-button { all: unset; width: 48px; height: 48px; color: #fff; cursor: pointer; text-align: center; }
+    #clock { margin-top: 10px; color: #aaa; }
+  </style>
+</head>
+<body>
+<div id="movie_player" class="html5-video-player">
+  <video class="html5-main-video"></video>
+  <div class="ytp-caption-window-container">YouTube 自己的字幕（开启 Gloss 后应该看不见）</div>
+  <div class="ytp-chrome-bottom"><div class="ytp-right-controls"><button class="ytp-button ytp-subtitles-button" aria-pressed="false">CC</button></div></div>
+</div>
+<div id="clock"></div>
+<p>Below the player: a normal page paragraph to make sure highlighting still works.</p>
+
+<script src="/test/mock-chrome.js"></script>
+<script>
+  const q = new URLSearchParams(location.search);
+  window.__realAI = q.get('ai') === 'real';
+  // 假的视频：自己走时间
+  const v = document.querySelector('video');
+  let T = Number(q.get('t') || 12), paused = true;
+  Object.defineProperty(v, 'currentTime', { get: () => T, set: (x) => (T = x) });
+  Object.defineProperty(v, 'paused', { get: () => paused });
+  const vid = q.get('v') || 'TEST';
+  Object.defineProperty(v, 'duration', { get: () => ({ BAKERY: 55, AMODEI: 4861 })[vid] || 600 });
+  v.play = () => { paused = false; __log.push('play'); return Promise.resolve(); };
+  v.pause = () => { paused = true; __log.push('pause'); };
+  // 和 YouTube 一样：点视频画面切换播放/暂停
+  v.addEventListener('click', () => (paused ? v.play() : v.pause()));
+  setInterval(() => { if (!paused) T += 0.1; document.getElementById('clock').textContent = `${T.toFixed(1)}s ${paused ? '暂停' : '播放中'}`; }, 100);
+  // 假的播放器接口：和真 YouTube 一样，字幕地址本身没有令牌，打开字幕时播放器才会带着令牌去请求
+  const asrOnly = q.get('mode') === 'asr' || vid === 'BAKERY' || vid === 'AMODEI';
+  const player = document.getElementById('movie_player');
+  const asrTrack = { languageCode: 'en', kind: 'asr', vssId: 'a.en', baseUrl: `/api/timedtext?v=${vid}&lang=en&kind=asr` };
+  const manualTrack = { languageCode: 'en', vssId: '.en', baseUrl: `/api/timedtext?v=${vid}&lang=en&name=English` };
+  player.getPlayerResponse = () => ({
+    videoDetails: { videoId: vid, title: ({ BAKERY: 'The baker of Fenwick Street', AMODEI: 'Extended Interview: Anthropic CEO Dario Amodei' })[vid] || 'Inside the Mind of a Master Procrastinator | Tim Urban | TED', lengthSeconds: '600' },
+    captions: { playerCaptionsTracklistRenderer: { captionTracks: asrOnly ? [asrTrack] : [manualTrack, asrTrack] } },
+  });
+  player.loadModule = () => {};
+  player.setOption = () => {
+    document.querySelector('.ytp-subtitles-button').setAttribute('aria-pressed', 'true');
+    fetch(`/api/timedtext?v=${vid}&lang=en&pot=TESTTOKEN&c=WEB&fmt=json3`);
+  };
+  document.querySelector('.ytp-subtitles-button').onclick = (e) => {
+    const b = e.currentTarget;
+    b.setAttribute('aria-pressed', b.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+  };
+</script>
+<script>
+  // 模拟播放器缓冲区里的声音：从测试语音里切出要的时间段，包成 WAV 回给插件
+  if (q.get('audio') === 'fake') {
+    let pcm = null;
+    fetch('/fx/speech16k.wav').then((r) => r.arrayBuffer()).then((b) => {
+      const dv = new DataView(b);
+      for (let o = 12; o < b.byteLength - 8; ) {
+        const id = String.fromCharCode(...new Uint8Array(b, o, 4)), size = dv.getUint32(o + 4, true);
+        if (id === 'data') { pcm = new Int16Array(b.slice(o + 8, o + 8 + size)); break; }
+        o += 8 + size + (size & 1);
+      }
+    });
+    const wav = (s) => {
+      const h = new DataView(new ArrayBuffer(44)), w = (o, t) => [...t].forEach((c, i) => h.setUint8(o + i, c.charCodeAt(0)));
+      w(0, 'RIFF'); h.setUint32(4, 36 + s.byteLength, true); w(8, 'WAVE'); w(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
+      h.setUint32(24, 16000, true); h.setUint32(28, 32000, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); w(36, 'data'); h.setUint32(40, s.byteLength, true);
+      const out = new Uint8Array(44 + s.byteLength); out.set(new Uint8Array(h.buffer), 0); out.set(new Uint8Array(s.buffer, s.byteOffset, s.byteLength), 44); return out.buffer;
+    };
+    const lead = Number(q.get('lead') || 40) * 1000;
+    addEventListener('message', (e) => {
+      const d = e.data;
+      if (e.source !== window || !pcm || !String(d?.type).startsWith('gloss-yt-audio-')) return;
+      const bufEnd = Math.min(pcm.length / 16, T * 1000 + lead);
+      if (d.type === 'gloss-yt-audio-info') return window.postMessage({ type: 'gloss-yt-audio', id: d.id, ok: true, ranges: [[0, bufEnd]] }, location.origin);
+      const a = Math.max(0, Math.floor(d.from * 16)), b = Math.min(pcm.length, Math.floor(Math.min(d.to, bufEnd) * 16));
+      const buf = wav(pcm.subarray(a, b));
+      __log.push(['audio-get', Math.round(d.from), Math.round(Math.min(d.to, bufEnd))]);
+      window.postMessage({ type: 'gloss-yt-audio', id: d.id, ok: true, startMs: a / 16, buffer: buf }, location.origin, [buf]);
+    });
+  }
+</script>
+<script>
+  // 回放真实测试里 Whisper 的输出：声音用低音量噪声代替，Whisper 的回答按请求的时间段从记录里取
+  if (q.get('audio') === 'replay') {
+    let heard = [];
+    fetch('/fx/fx-whisper-amodei.json').then((r) => r.json()).then((w) => (heard = w));
+    const RANGE = [600001, 780000];
+    let last = null;
+    addEventListener('message', (e) => {
+      const d = e.data;
+      if (e.source !== window || !String(d?.type).startsWith('gloss-yt-audio-')) return;
+      if (d.type === 'gloss-yt-audio-info') return window.postMessage({ type: 'gloss-yt-audio', id: d.id, ok: true, ranges: [RANGE] }, location.origin);
+      const a = Math.max(RANGE[0], d.from), b = Math.min(RANGE[1], d.to), n = Math.round((b - a) * 16);
+      const pcm = new Int16Array(n); for (let i = 0; i < n; i++) pcm[i] = (Math.random() - 0.5) * 3000;
+      const h = new DataView(new ArrayBuffer(44)), w = (o, t) => [...t].forEach((c, i) => h.setUint8(o + i, c.charCodeAt(0)));
+      w(0, 'RIFF'); h.setUint32(4, 36 + pcm.byteLength, true); w(8, 'WAVE'); w(12, 'fmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true);
+      h.setUint32(24, 16000, true); h.setUint32(28, 32000, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); w(36, 'data'); h.setUint32(40, pcm.byteLength, true);
+      const out = new Uint8Array(44 + pcm.byteLength); out.set(new Uint8Array(h.buffer)); out.set(new Uint8Array(pcm.buffer), 44);
+      last = [a, b];
+      __log.push(['audio-get', Math.round(a), Math.round(b)]);
+      window.postMessage({ type: 'gloss-yt-audio', id: d.id, ok: true, startMs: a, buffer: out.buffer }, location.origin, [out.buffer]);
+    });
+    const realFetch2 = window.fetch;
+    window.fetch = async (url, opt) => {
+      if (!String(url).startsWith('http://127.0.0.1:8178')) return realFetch2(url, opt);
+      if (!opt || opt.method !== 'POST') return new Response('ok');
+      const [a, b] = last;
+      let src = heard;
+      // ?inject=1：把 0:40 附近的一句换成和原声无关的广告词，看单句对照能不能挑出来
+      if (q.get('inject')) {
+        const ad = 'Buy the new phone today and save fifty dollars on every order this weekend only.'.split(' ');
+        const t0 = 640000;
+        src = heard.filter((x) => x.t < t0 || x.t >= t0 + 6000).concat(ad.map((w, i) => ({ w, t: t0 + i * 400 }))).sort((x, y) => x.t - y.t);
+      }
+      const words = src.filter((x) => x.t >= a && x.t < b).map((x) => ({ word: ' ' + x.w, start: (x.t - a) / 1000, end: (x.t - a) / 1000 + 0.3, probability: 0.9 }));
+      const segments = [];
+      for (let i = 0; i < words.length; i += 10) segments.push({ no_speech_prob: 0, avg_logprob: -0.2, words: words.slice(i, i + 10) });
+      return new Response(JSON.stringify({ segments }));
+    };
+  }
+</script>
+<script src="/content/yt-main.js"></script>
+<script type="module">
+  await import('/background.js');
+  for (const src of ['/content/content.js', '/content/youtube.js']) {
+    await new Promise((r) => { const s = document.createElement('script'); s.src = src; s.onload = r; document.body.append(s); });
+  }
+</script>
+</body>
+</html>

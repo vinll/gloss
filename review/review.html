@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>生词本 · Gloss</title>
+  <link rel="icon" href="../icons/icon32.png">
+  <link rel="stylesheet" href="../ui/base.css">
+  <link rel="stylesheet" href="review.css">
+</head>
+<body>
+<main>
+  <header class="brand">
+    <img src="../icons/icon128.png" alt="">
+    <div><h1>生词本</h1><div class="sub">Gloss · 按艾宾浩斯遗忘曲线安排复习</div></div>
+  </header>
+  <div class="tabs">
+    <button id="tabReview" class="on">今日复习 <span id="dueNum"></span></button>
+    <button id="tabList">全部生词 <span id="totalNum"></span></button>
+  </div>
+
+  <section id="reviewView">
+    <div id="cardArea"></div>
+  </section>
+
+  <section id="listView" hidden>
+    <div class="row">
+      <input type="text" id="search" placeholder="搜索单词、释义或原句">
+      <select id="filter">
+        <option value="all">全部</option>
+        <option value="due">待复习</option>
+        <option value="learning">学习中</option>
+        <option value="mastered">已掌握</option>
+      </select>
+      <button id="export">导出</button>
+    </div>
+    <div id="list"></div>
+  </section>
+</main>
+<script type="module" src="review.js"></script>
+</body>
+</html>

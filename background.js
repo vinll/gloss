@@ -1,0 +1,349 @@
+import { getSettings, aiReady, rankVoices, ytAiSettings } from './lib/settings.js';
+import { loadDict, lookup, formsOf, shortGloss } from './lib/dict.js';
+import { streamChat, chat, prompts, parseJSONObject, formatGloss } from './lib/ai.js';
+import { getVocab, addWord, removeWord, reviewWord, setContextGloss } from './lib/vocab.js';
+
+loadDict(); // 预热，第一次查词不用等
+
+// ---------- AI 结果缓存（同一个词 + 同一句话不重复请求） ----------
+const cache = new Map();
+function cacheSet(key, value) {
+  cache.set(key, value);
+  if (cache.size > 2000) cache.delete(cache.keys().next().value);
+}
+
+// ---------- 发音 ----------
+let autoVoice;
+function pickVoice() {
+  if (autoVoice !== undefined) return Promise.resolve(autoVoice);
+  return new Promise((resolve) => {
+    chrome.tts.getVoices((voices) => {
+      const v = rankVoices(voices)[0];
+      autoVoice = v ? v.voiceName : '';
+      resolve(autoVoice);
+    });
+  });
+}
+
+chrome.tts.onVoicesChanged?.addListener?.(() => (autoVoice = undefined));
+
+// 本机 Kokoro：声音由隐藏的 offscreen 页面播放（后台服务本身不能出声）
+let creatingOffscreen = null;
+let kokoroDownUntil = 0; // Kokoro 连不上时，30 秒内直接用系统语音，不再反复等
+
+async function hasOffscreen() {
+  const ctx = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] });
+  return ctx.length > 0;
+}
+
+async function ensureOffscreen() {
+  if (await hasOffscreen()) return;
+  creatingOffscreen ||= chrome.offscreen
+    .createDocument({ url: 'offscreen/offscreen.html', reasons: ['AUDIO_PLAYBACK'], justification: '朗读单词和句子' })
+    .catch((e) => {
+      if (!/single offscreen/i.test(e.message)) throw e;
+    })
+    .finally(() => (creatingOffscreen = null));
+  await creatingOffscreen;
+}
+
+async function speakKokoro(text, s, gen) {
+  await ensureOffscreen();
+  if (gen !== speakGen) return; // 准备期间已经被停止
+  const r = await chrome.runtime.sendMessage({
+    target: 'offscreen', type: 'play', text, url: s.kokoroUrl, voice: s.kokoroVoice, speed: Number(s.speechRate) || 1,
+  });
+  if (!r?.ok && r?.error !== 'aborted') throw new Error(r?.error || 'Kokoro 无响应');
+}
+
+// 每次朗读、每次停止都加一：停止之后，还在准备中的朗读（等设置、等播放页面建好）不再开始
+let speakGen = 0;
+
+async function stopSpeak() {
+  speakGen++;
+  chrome.tts.stop();
+  if (await hasOffscreen().catch(() => false)) chrome.runtime.sendMessage({ target: 'offscreen', type: 'stop' }).catch(() => {});
+}
+
+async function speak(text) {
+  const gen = ++speakGen;
+  const s = await getSettings();
+  if (gen !== speakGen) return;
+  if (s.ttsEngine === 'kokoro' && Date.now() > kokoroDownUntil) {
+    try {
+      chrome.tts.stop();
+      await speakKokoro(text, s, gen);
+      return;
+    } catch (e) {
+      console.warn('[Gloss] Kokoro 不可用，改用系统语音：', e.message);
+      kokoroDownUntil = Date.now() + 30000;
+    }
+  }
+  const voiceName = s.voiceName || (await pickVoice());
+  if (gen !== speakGen) return;
+  chrome.tts.stop();
+  chrome.tts.speak(text, { lang: 'en-US', rate: Number(s.speechRate) || 1, ...(voiceName ? { voiceName } : {}) });
+}
+
+async function kokoroHealth() {
+  const s = await getSettings();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 2000);
+  try {
+    const res = await fetch(`${s.kokoroUrl.replace(/\/+$/, '')}/health`, { signal: ctrl.signal });
+    const j = await res.json();
+    kokoroDownUntil = 0;
+    return { ok: true, voices: j.voices || [] };
+  } catch {
+    return { ok: false, voices: [] };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ---------- 高亮用的词表 ----------
+async function highlightTerms() {
+  const vocab = await getVocab();
+  const terms = {};
+  const glosses = {};
+  for (const item of Object.values(vocab)) {
+    if (item.mastered) continue;
+    terms[item.word] = item.word;
+    for (const f of await formsOf(item.word)) if (!Object.hasOwn(terms, f)) terms[f] = item.word;
+    glosses[item.word] = shortGloss(item.meaning) || item.contexts[0]?.gloss || '';
+  }
+  return { terms, glosses };
+}
+
+async function batchGloss(items) {
+  const settings = await getSettings();
+  const out = {};
+  const todo = [];
+  for (const it of items) {
+    const key = `g|${it.word}|${it.sentence}`;
+    if (cache.has(key)) out[it.id] = cache.get(key);
+    else todo.push(it);
+  }
+  if (todo.length && aiReady(settings)) {
+    const text = await chat(settings, prompts.glossBatch(todo), { maxTokens: 36 * todo.length + 50 });
+    const result = parseJSONObject(text);
+    todo.forEach((it, i) => {
+      const g = formatGloss(result[i + 1]);
+      if (g) {
+        cacheSet(`g|${it.word}|${it.sentence}`, g);
+        out[it.id] = g;
+      }
+    });
+  }
+  return out;
+}
+
+// ---------- YouTube 字幕 ----------
+// 同一时间只跑一个字幕请求，免得几个标签页一起抢本机模型
+let ytQueue = Promise.resolve();
+function ytCall(fn) {
+  const run = ytQueue.then(async () => {
+    const s = ytAiSettings(await getSettings());
+    if (!aiReady(s)) throw new Error('字幕用的 AI 接口还没设置好');
+    return fn(s);
+  });
+  ytQueue = run.catch(() => {});
+  return run;
+}
+
+// ---------- 本机 Whisper：听写 YouTube 视频的声音 ----------
+// 收到的是 16 kHz 单声道 16 位 PCM（base64），包成 WAV 发给 whisper-server
+function wavFromPcm(pcm, rate = 16000) {
+  const head = new DataView(new ArrayBuffer(44));
+  const str = (o, t) => [...t].forEach((c, i) => head.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF');
+  head.setUint32(4, 36 + pcm.length, true);
+  str(8, 'WAVE');
+  str(12, 'fmt ');
+  head.setUint32(16, 16, true);
+  head.setUint16(20, 1, true);
+  head.setUint16(22, 1, true);
+  head.setUint32(24, rate, true);
+  head.setUint32(28, rate * 2, true);
+  head.setUint16(32, 2, true);
+  head.setUint16(34, 16, true);
+  str(36, 'data');
+  head.setUint32(40, pcm.length, true);
+  return new Blob([head.buffer, pcm], { type: 'audio/wav' });
+}
+let whisperQueue = Promise.resolve();
+function whisperRun(pcmB64, prompt) {
+  const run = whisperQueue.then(async () => {
+    const s = await getSettings();
+    const bin = atob(pcmB64);
+    const pcm = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) pcm[i] = bin.charCodeAt(i);
+    const fd = new FormData();
+    fd.append('file', wavFromPcm(pcm), 'chunk.wav');
+    fd.append('response_format', 'verbose_json');
+    fd.append('temperature', '0');
+    fd.append('language', 'en');
+    // 提示词：前面一句带口头语的话，让 Whisper 照实记下 um、uh、you know 和重复的词（不加它会把这些“清理”掉）；
+    // 后面接视频标题，人名、专有名词更容易听对
+    fd.append('prompt', `Um, uh, so, you know, I- I mean, it's, it's like, hmm. ${String(prompt || '').slice(0, 160)}`);
+    let res;
+    try {
+      res = await fetch(`${s.whisperUrl.replace(/\/+$/, '')}/inference`, { method: 'POST', body: fd });
+    } catch {
+      throw new Error('连不上本机 Whisper（Gloss 语音识别）');
+    }
+    if (!res.ok) throw new Error(`Whisper 出错：${res.status}`);
+    const j = await res.json();
+    // 只留插件要用的：每段的静音概率、平均置信度，和每个词（其实是词片段）的文字、起止秒数、概率
+    return (j.segments || []).map((g) => ({
+      nsp: g.no_speech_prob ?? 0,
+      lp: g.avg_logprob ?? 0,
+      words: (g.words || []).map((w) => [w.word, w.start, w.end, w.probability]),
+    }));
+  });
+  whisperQueue = run.catch(() => {});
+  return run;
+}
+async function whisperHealth() {
+  const s = await getSettings();
+  try {
+    const r = await fetch(`${s.whisperUrl.replace(/\/+$/, '')}/`, { signal: AbortSignal.timeout(2000) });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+// 处理好的字幕按视频存起来，重看时直接用；最多留 60 个视频
+const YT_INDEX = 'ytCacheIndex';
+async function ytCacheGet(key) {
+  const k = `yt:${key}`;
+  return (await chrome.storage.local.get(k))[k] || null;
+}
+async function ytCacheSet(key, data) {
+  const k = `yt:${key}`;
+  const { [YT_INDEX]: index = [] } = await chrome.storage.local.get(YT_INDEX);
+  const next = [k, ...index.filter((x) => x !== k)];
+  const drop = next.splice(60);
+  await chrome.storage.local.set({ [k]: data, [YT_INDEX]: next });
+  if (drop.length) await chrome.storage.local.remove(drop);
+}
+
+// ---------- 查询次数 ----------
+// { 词: { n: 查了几次, last: 最近一次的时间 } }；30 秒内重复查同一个词只算一次（误点、连点）
+async function getLookups() {
+  return (await chrome.storage.local.get('lookups')).lookups || {};
+}
+let lookupWrite = Promise.resolve();
+function countLookup(key) {
+  const run = lookupWrite.then(async () => {
+    const all = await getLookups();
+    const now = Date.now();
+    const cur = all[key] || { n: 0, last: 0 };
+    if (now - cur.last >= 30000) cur.n++;
+    cur.last = now;
+    all[key] = cur;
+    await chrome.storage.local.set({ lookups: all });
+    return cur.n;
+  });
+  lookupWrite = run.catch(() => {});
+  return run;
+}
+
+// ---------- 普通消息 ----------
+const handlers = {
+  getSettings: async () => {
+    const s = await getSettings();
+    return { ...s, aiReady: aiReady(s), ytAiReady: aiReady(ytAiSettings(s)) };
+  },
+  async lookup({ word }) {
+    const r = (await lookup(word)) || { word: String(word).toLowerCase(), found: false };
+    if (r.headword) r.inVocab = Object.hasOwn(await getVocab(), r.headword);
+    // 第几次查：和生词本用同一个词作键（running 记在 run 上），短语用小写原文
+    r.lookups = await countLookup(r.headword || r.word || String(word).toLowerCase());
+    return r;
+  },
+  getLookups: () => getLookups(),
+  speak: ({ text }) => speak(text),
+  stopSpeak: () => stopSpeak(),
+  kokoroHealth: () => kokoroHealth(),
+  addWord: ({ data }) => addWord(data),
+  removeWord: ({ word }) => removeWord(word),
+  reviewWord: ({ word, grade }) => reviewWord(word, grade),
+  setContextGloss: ({ word, sentence, gloss }) => setContextGloss(word, sentence, gloss),
+  getVocab: () => getVocab(),
+  highlightTerms: () => highlightTerms(),
+  batchGloss: ({ items }) => batchGloss(items),
+  async testApi({ yt } = {}) {
+    let s = await getSettings();
+    if (yt) s = ytAiSettings(s);
+    const t0 = Date.now();
+    const text = await chat(s, prompts.sentence('Hello, world!'), { maxTokens: 20 });
+    return { text, ms: Date.now() - t0 };
+  },
+  ytSegment: ({ title, text, fix }) => ytCall((s) => chat(s, prompts.ytSegment(title, text, fix), { maxTokens: Math.round(text.split(' ').length * 2.2) + 120 })),
+  async ytTranslate({ title, context, lines }) {
+    const raw = await ytCall((s) => chat(s, prompts.ytTranslate(title, context, lines), { maxTokens: 90 * lines.length + 80 }));
+    return parseJSONObject(raw);
+  },
+  whisper: ({ pcm, prompt }) => whisperRun(pcm, prompt),
+  whisperHealth: () => whisperHealth(),
+  ytCacheGet: ({ key }) => ytCacheGet(key),
+  ytCacheSet: ({ key, data }) => ytCacheSet(key, data),
+  getVoices: () => new Promise((r) => chrome.tts.getVoices(r)),
+  openPage: ({ page }) =>
+    page === 'options' ? chrome.runtime.openOptionsPage() : chrome.tabs.create({ url: chrome.runtime.getURL(`${page}/${page}.html`) }),
+};
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg?.target === 'offscreen') return false;
+  const h = handlers[msg?.type];
+  if (!h) return false;
+  Promise.resolve()
+    .then(() => h(msg))
+    .then((data) => sendResponse({ ok: true, data }), (e) => sendResponse({ ok: false, error: e.message }));
+  return true;
+});
+
+// ---------- AI 流式输出：单词语境义 / 句子翻译 / 长难句拆解 ----------
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'ai') return;
+  const ctrl = new AbortController();
+  let closed = false;
+  port.onDisconnect.addListener(() => {
+    closed = true;
+    ctrl.abort();
+  });
+  const post = (m) => !closed && port.postMessage(m);
+
+  port.onMessage.addListener(async (msg) => {
+    const isWord = msg.kind === 'word';
+    const isAnalyze = msg.kind === 'analyze';
+    let settings = await getSettings();
+    if (isAnalyze && settings.analyzeModel.trim()) settings = { ...settings, model: settings.analyzeModel.trim() };
+    const key = isWord ? `w|${msg.word}|${msg.sentence}` : isAnalyze ? `a|${settings.model}|${msg.text}` : `s|${msg.text}`;
+    if (cache.has(key)) {
+      post({ type: 'done', text: cache.get(key) });
+      return;
+    }
+    const messages = isWord ? prompts.word(msg.word, msg.sentence) : isAnalyze ? prompts.analyze(msg.text) : prompts.sentence(msg.text);
+    const maxTokens = isWord ? 160 : isAnalyze ? 1500 : Math.min(2000, msg.text.length * 2 + 100);
+    let full = '';
+    try {
+      for await (const t of streamChat(settings, messages, { signal: ctrl.signal, maxTokens })) {
+        full += t;
+        post({ type: 'delta', text: t });
+      }
+      cacheSet(key, full);
+      post({ type: 'done', text: full });
+    } catch (e) {
+      if (!ctrl.signal.aborted) post({ type: 'error', message: e.message });
+    }
+  });
+});
+
+// 工具栏图标不显示数字角标；清掉旧版本留下的角标
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  chrome.action.setBadgeText({ text: '' });
+  if (reason === 'install') chrome.runtime.openOptionsPage();
+});

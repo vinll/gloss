@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>测试页（模拟 Chrome 插件环境）</title>
+  <link rel="stylesheet" href="../content/content.css">
+  <style>body { font: 16px/1.7 Georgia, serif; max-width: 680px; margin: 40px auto; padding: 0 20px; }</style>
+</head>
+<body>
+<h2>Test article</h2>
+<p id="p1">The captain decided to abandon the ship when the storm hit. Everyone was running toward the lifeboats.</p>
+<p id="p2">She sat on the bank of the river and watched the water. Later she went to the bank to deposit some money.</p>
+<p id="p3">Serendipity is the art of finding something good without looking for it.</p>
+<p id="p4">Had the central bank moved sooner, economists argue, the inflation that has since eroded real wages might have been contained before it became entrenched in expectations.</p>
+<p id="p5">Prices rose sharply. Wages did not keep up.</p>
+<div id="dyn"></div>
+
+<script src="mock-chrome.js"></script>
+<script type="module">
+  await import('../background.js');
+  const s = document.createElement('script');
+  s.src = '../content/content.js';
+  document.body.append(s);
+</script>
+</body>
+</html>

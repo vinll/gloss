@@ -1,0 +1,73 @@
+/* Gloss · YouTube 中英字幕 */
+#movie_player.gloss-yt-on .ytp-caption-window-container { display: none !important; }
+
+gloss-yt {
+  position: absolute; left: 0; right: 0; bottom: 64px; z-index: 60;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  pointer-events: none; transition: bottom .2s ease;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+  font-size: var(--gy-size, 20px);
+}
+#movie_player.ytp-autohide gloss-yt { bottom: 22px; }
+#movie_player.ad-showing gloss-yt { display: none !important; }
+gloss-yt[hidden], gloss-yt [hidden] { display: none !important; }
+
+gloss-yt .gy-box {
+  pointer-events: auto; max-width: 86%; box-sizing: border-box;
+  padding: .28em .7em .34em; border-radius: .38em;
+  background: rgba(10, 10, 10, .74); text-align: center;
+  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+}
+gloss-yt .gy-en { color: #fff; line-height: 1.38; font-weight: 500; letter-spacing: .005em;
+  /* 播放器里默认不能选中文字；字幕要能拖选短语或整句 */
+  -webkit-user-select: text; user-select: text; cursor: text; }
+gloss-yt .gy-en::selection, gloss-yt .gy-en *::selection { background: rgba(251, 191, 36, .55); color: #fff; }
+gloss-yt .gy-zh { color: rgba(255, 255, 255, .86); font-size: .84em; line-height: 1.45; margin-top: .14em; cursor: pointer; }
+gloss-yt .gy-zh:empty { display: none; }
+gloss-yt .gy-zh:hover { color: #fde68a; }
+gloss-yt .gy-wait { color: rgba(255, 255, 255, .42); font-size: .86em; }
+gloss-yt .gy-box.raw .gy-en { color: rgba(255, 255, 255, .78); }
+
+gloss-yt .gy-w { cursor: pointer; border-radius: .18em; padding: 0 .04em; transition: background .1s; }
+gloss-yt .gy-w:hover { background: rgba(251, 191, 36, .38); }
+/* 生词本里的词：用设置里的高亮颜色 */
+gloss-yt .gy-w.gy-hl { color: var(--ell-hl, #fbbf24); font-weight: 650; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--ell-hl, #fbbf24) 55%, transparent); text-decoration-thickness: .09em; text-underline-offset: .2em; }
+/* AI 改过的词：琥珀色虚线，鼠标移上去看原来识别成什么 */
+gloss-yt .gy-w.fix { text-decoration: underline dotted rgba(251, 191, 36, .95); text-decoration-thickness: .08em; text-underline-offset: .22em; }
+
+gloss-yt .gy-status {
+  pointer-events: none; font-size: max(12px, .6em); color: rgba(255, 255, 255, .9);
+  background: rgba(10, 10, 10, .6); padding: .3em .8em; border-radius: 999px;
+}
+gloss-yt .gy-status.err { color: #fecaca; pointer-events: auto; cursor: pointer; max-width: 86%; text-align: center; border-radius: .6em; }
+
+/* G 按钮弹出的设置菜单：和 YouTube 自己的设置菜单一个样子 */
+gloss-yt-menu {
+  position: absolute; right: 12px; bottom: 60px; z-index: 70; width: 252px; box-sizing: border-box;
+  padding: 8px 0; border-radius: 12px; background: rgba(28, 28, 28, .92); color: #eee;
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  font: 13px/1.3 -apple-system, BlinkMacSystemFont, "PingFang SC", Roboto, Arial, sans-serif;
+  text-shadow: none; -webkit-user-select: none; user-select: none;
+}
+gloss-yt-menu[hidden] { display: none !important; }
+gloss-yt-menu .gm-title { padding: 6px 16px 8px; font-weight: 600; color: #fff; }
+gloss-yt-menu .gm-row { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; cursor: pointer; }
+gloss-yt-menu .gm-row:hover { background: rgba(255, 255, 255, .1); }
+gloss-yt-menu .gm-label { flex: 1; }
+gloss-yt-menu .gm-hint { font-size: 11.5px; color: #fca5a5; }
+gloss-yt-menu .gm-switch { position: relative; flex: none; width: 34px; height: 14px; border-radius: 7px; background: rgba(255, 255, 255, .3); transition: background .15s; }
+gloss-yt-menu .gm-switch::after { content: ""; position: absolute; top: -3px; left: -2px; width: 20px; height: 20px; border-radius: 50%;
+  background: #bdbdbd; box-shadow: 0 1px 3px rgba(0, 0, 0, .4); transition: transform .15s, background .15s; }
+gloss-yt-menu .gm-switch.on { background: rgba(251, 191, 36, .55); }
+gloss-yt-menu .gm-switch.on::after { transform: translateX(18px); background: #fbbf24; }
+gloss-yt-menu .gm-sep { height: 1px; margin: 6px 0; background: rgba(255, 255, 255, .12); }
+gloss-yt-menu .gm-link { color: #ccc; }
+
+/* 播放器右下角的开关按钮 */
+.ytp-right-controls .gloss-yt-btn { display: inline-flex !important; align-items: center; justify-content: center; position: relative !important; }
+.gloss-yt-btn span {
+  font: 600 17px/1 "New York", "Iowan Old Style", Georgia, serif; color: #fff; opacity: .9;
+}
+.gloss-yt-btn.on::after {
+  content: ""; position: absolute; left: 30%; right: 30%; bottom: 28%; height: 3px; border-radius: 2px; background: #fbbf24;
+}

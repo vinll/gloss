@@ -1,0 +1,46 @@
+/*
+  网页里的生词高亮：整个单词涂满荧光色。
+  颜色来自设置里的“高亮颜色”（--ell-hl），默认琥珀色。
+  用一条很粗、上移的下划线来涂色：它画在文字底下，不会盖住字，
+  而且不会延伸到词旁的释义标签下面（标签是 inline-block，不继承下划线）。
+*/
+ell-hl {
+  --ell-c: var(--ell-hl, #fbbf24);
+  display: inline;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline 1.08em color-mix(in srgb, var(--ell-c) 42%, transparent);
+  text-underline-offset: -0.86em;
+  text-decoration-skip-ink: none;
+}
+ell-hl:hover {
+  text-decoration-color: color-mix(in srgb, var(--ell-c) 62%, transparent);
+}
+html.ell-gloss-on ell-hl:not([data-gloss=""])::after {
+  content: attr(data-gloss);
+  display: inline-block; /* 不继承下划线 */
+  text-decoration: none;
+  margin: 0 2px 0 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font: 500 0.72em/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-style: normal;
+  letter-spacing: 0;
+  vertical-align: 0.12em;
+  color: color-mix(in srgb, var(--ell-c) 40%, #3a2a05);
+  background: color-mix(in srgb, var(--ell-c) 16%, transparent);
+}
+/* AI 按句子给出的意思：墨绿色 */
+html.ell-gloss-on ell-hl.ell-ai::after {
+  color: #0f766e;
+  background: rgba(15, 118, 110, 0.08);
+}
+@media (prefers-color-scheme: dark) {
+  ell-hl { text-decoration-color: color-mix(in srgb, var(--ell-c) 34%, transparent); }
+  html.ell-gloss-on ell-hl:not([data-gloss=""])::after {
+    color: color-mix(in srgb, var(--ell-c) 70%, #fff);
+    background: color-mix(in srgb, var(--ell-c) 14%, transparent);
+  }
+  html.ell-gloss-on ell-hl.ell-ai::after { color: #5eead4; background: rgba(94, 234, 212, 0.10); }
+}

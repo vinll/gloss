@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>页面测试</title></head>
+<body>
+<!-- 用法：page.html?p=review 或 page.html?p=options，在模拟环境里打开插件页面 -->
+<script src="mock-chrome.js"></script>
+<script type="module">
+  const p = new URLSearchParams(location.search).get('p') || 'review';
+  await import('../background.js');
+  const base = new URL(`../${p}/`, location.href);
+  const doc = new DOMParser().parseFromString(await (await fetch(new URL(`${p}.html`, base))).text(), 'text/html');
+  for (const l of doc.querySelectorAll('link[rel=stylesheet]')) {
+    const n = document.createElement('link'); n.rel = 'stylesheet'; n.href = new URL(l.getAttribute('href'), base).href; document.head.append(n);
+  }
+  for (const st of doc.querySelectorAll('head style')) document.head.append(st.cloneNode(true));
+  for (const img of doc.querySelectorAll('img[src]')) img.src = new URL(img.getAttribute('src'), base).href;
+  document.body.innerHTML = doc.body.innerHTML.replace(/<script[\s\S]*?<\/script>/g, '');
+  await import(new URL(`${p}.js`, base).href);
+</script>
+</body>
+</html>

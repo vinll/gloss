@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>设置 · Gloss</title>
+  <link rel="icon" href="../icons/icon32.png">
+  <link rel="stylesheet" href="../ui/base.css">
+  <link rel="stylesheet" href="../content/content.css">
+</head>
+<body>
+<main>
+  <header class="brand">
+    <img src="../icons/icon128.png" alt="">
+    <div>
+      <h1>Gloss</h1>
+      <div class="sub">拾词 · 设置会自动保存</div>
+    </div>
+    <span style="flex:1"></span>
+    <button id="openReview">打开生词本</button>
+  </header>
+
+  <div class="section-title">划词</div>
+  <section class="card">
+    <div class="field">
+      <div class="field-label"><label for="triggerMode">弹出方式</label></div>
+      <div class="field-control">
+        <select id="triggerMode">
+          <option value="auto">选中后自动弹出</option>
+          <option value="alt">按住 Option（Alt）再选中</option>
+          <option value="off">关闭划词</option>
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="autoAddWord">自动加入生词本</label><div class="hint">查过的单词自动收藏，在卡片里点 ★ 可以移出</div></div>
+      <input type="checkbox" class="switch" id="autoAddWord">
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="autoAnalyze">长句自动拆解</label><div class="hint">翻译完 12 个词以上的单句，接着讲主干、意群和难点；关掉后在卡片里点“拆解句子”</div></div>
+      <input type="checkbox" class="switch" id="autoAnalyze">
+    </div>
+    <div class="field stack">
+      <div class="field-label"><label for="excludedSites">不启用的网站</label><div class="hint">每行一个域名，这些网站上不弹卡片、不高亮</div></div>
+      <div class="field-control"><textarea id="excludedSites" placeholder="docs.google.com"></textarea></div>
+    </div>
+  </section>
+
+  <div class="section-title">发音</div>
+  <section class="card">
+    <div class="field">
+      <div class="field-label"><label for="autoSpeakWord">选中单词时朗读</label></div>
+      <input type="checkbox" class="switch" id="autoSpeakWord">
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="autoSpeakSentence">选中句子时朗读</label></div>
+      <input type="checkbox" class="switch" id="autoSpeakSentence">
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="ttsEngine">语音引擎</label><div class="hint" data-engine="kokoro">Kokoro 连不上时自动改用系统语音</div></div>
+      <div class="field-control">
+        <select id="ttsEngine">
+          <option value="kokoro">本机 Kokoro（接近真人）</option>
+          <option value="system">系统语音</option>
+        </select>
+      </div>
+    </div>
+    <div class="field" data-engine="kokoro">
+      <div class="field-label"><label for="kokoroVoice">音色</label><div><span id="kokoroStatus" class="hint"></span></div></div>
+      <div class="field-control"><select id="kokoroVoice"></select></div>
+    </div>
+    <div class="field" data-engine="system">
+      <div class="field-label"><label for="voiceName">系统语音</label></div>
+      <div class="field-control"><select id="voiceName"><option value="">自动选择</option></select></div>
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="speechRate">语速</label><div class="hint" id="rateLabel"></div></div>
+      <div class="field-control"><input type="range" id="speechRate" min="0.5" max="1.5" step="0.1"><button id="testVoice">试听</button></div>
+    </div>
+    <details class="help" data-engine="kokoro">
+      <summary>Kokoro 服务地址</summary>
+      <div class="row"><input type="text" id="kokoroUrl" placeholder="http://127.0.0.1:8880"></div>
+    </details>
+  </section>
+
+  <div class="section-title">网页生词高亮</div>
+  <section class="card">
+    <div class="field">
+      <div class="field-label"><label for="highlightEnabled">高亮生词</label><div class="hint">在网页里标出生词本中的词，包括它的变形</div></div>
+      <input type="checkbox" class="switch" id="highlightEnabled">
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="highlightColor">高亮颜色</label>
+        <div class="hl-preview">A <ell-hl data-gloss="adj. 鹰派的" class="ell-ai">hawkish</ell-hl> tone</div></div>
+      <div class="field-control swatches" id="swatches">
+        <label class="custom" title="自定义颜色"><input type="color" id="highlightColor"></label>
+      </div>
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="highlightGloss">词旁释义</label></div>
+      <div class="field-control">
+        <select id="highlightGloss">
+          <option value="ai">句中意思（AI）</option>
+          <option value="dict">词典释义</option>
+          <option value="none">不显示，只高亮</option>
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="maxAiGlossPerPage">每页 AI 释义上限</label><div class="hint">只给屏幕上出现的生词请求，超出的显示词典释义</div></div>
+      <div class="field-control"><input type="number" id="maxAiGlossPerPage" min="0" max="500" style="width:90px"></div>
+    </div>
+  </section>
+
+  <div class="section-title">YouTube 字幕</div>
+  <section class="card">
+    <div class="field">
+      <div class="field-label"><label for="ytEnabled">中英双语字幕</label><div class="hint">在视频里显示英文和中文字幕，生词本里的词会高亮；点英文单词查词，拖选几个词查短语，点中文讲解整句，查的时候视频会暂停。快捷键 A 上一句、S 重复这句、D 下一句。点播放器右下角的 G 按钮打开字幕设置</div></div>
+      <input type="checkbox" class="switch" id="ytEnabled">
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="ytShowZh">中文字幕</label><div class="hint">关掉后只显示英文；点播放器里的 G 按钮也能切换</div></div>
+      <input type="checkbox" class="switch" id="ytShowZh">
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="ytFixAsr">纠正自动字幕</label><div class="hint">视频只有自动生成的英文字幕时，AI 在断句的同时纠正识别错误。改过的词带琥珀色虚线，鼠标移上去能看到原来识别成什么</div></div>
+      <input type="checkbox" class="switch" id="ytFixAsr">
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="ytWhisper">用本机 Whisper 听写</label><div class="hint">只有自动字幕时，直接听视频声音重新识别，比按文字纠错准，声音不离开电脑。截取的是播放器已经缓冲好的声音，字幕不会晚出来。<span id="whisperStatus"></span></div></div>
+      <input type="checkbox" class="switch" id="ytWhisper">
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="ytAi">字幕用的 AI</label><div class="hint">字幕要处理全片，可以单独换一个更快或更准的 AI</div></div>
+      <div class="field-control">
+        <select id="ytAi">
+          <option value="same">和下面的“AI 接口”相同</option>
+          <option value="custom">单独设置</option>
+        </select>
+      </div>
+    </div>
+    <div id="ytCustom">
+      <div class="field">
+        <div class="field-label"><label for="ytPreset">服务商</label></div>
+        <div class="field-control">
+          <select id="ytPreset">
+            <option value="">自定义</option>
+            <option value="http://localhost:11434/v1|gemma3:12b">本机 Ollama</option>
+            <option value="https://generativelanguage.googleapis.com/v1beta/openai|gemini-2.5-flash">Google Gemini</option>
+            <option value="https://api.openai.com/v1|gpt-4o-mini">OpenAI</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <div class="field-label"><label for="ytApiBase">接口地址</label><div class="hint">OpenAI 兼容格式</div></div>
+        <div class="field-control"><input type="text" id="ytApiBase" placeholder="https://api.openai.com/v1"></div>
+      </div>
+      <div class="field">
+        <div class="field-label"><label for="ytApiKey">API Key</label><div class="hint">只存在本机浏览器里</div></div>
+        <div class="field-control"><input type="password" id="ytApiKey" placeholder="本机 Ollama 不用填"></div>
+      </div>
+      <div class="field">
+        <div class="field-label"><label for="ytModel">模型</label><div class="hint">选不带“深度思考”的快速模型，例如 gpt-4o-mini、gpt-4.1-mini</div></div>
+        <div class="field-control"><input type="text" id="ytModel" placeholder="gpt-4o-mini"></div>
+      </div>
+      <div class="field">
+        <div class="field-label"><span class="name">连接状态</span><div><span id="ytTestResult" class="hint">还没测试</span></div></div>
+        <div class="field-control"><button id="ytTestApi">测试连接</button></div>
+      </div>
+    </div>
+    <details class="help">
+      <summary>会发给 AI 的内容</summary>
+      <ol>
+        <li>视频标题和英文字幕全文（从当前播放位置往后，最多提前处理 10 分钟）。</li>
+        <li>处理好的字幕按视频保存在本机，重看时不再发送。</li>
+      </ol>
+    </details>
+  </section>
+
+  <div class="section-title">AI 接口</div>
+  <section class="card">
+    <div class="field">
+      <div class="field-label"><label for="preset">服务商</label><div class="hint">本机 Ollama 最私密，阅读内容不离开电脑</div></div>
+      <div class="field-control">
+        <select id="preset">
+          <option value="">自定义</option>
+          <option value="http://localhost:11434/v1|gemma3:12b">本机 Ollama（推荐）</option>
+          <option value="https://generativelanguage.googleapis.com/v1beta/openai|gemini-2.5-flash">Google Gemini</option>
+          <option value="https://api.openai.com/v1|gpt-4o-mini">OpenAI</option>
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="apiBase">接口地址</label><div class="hint">OpenAI 兼容格式</div></div>
+      <div class="field-control"><input type="text" id="apiBase" placeholder="http://localhost:11434/v1"></div>
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="apiKey">API Key</label><div class="hint">只存在本机浏览器里</div></div>
+      <div class="field-control"><input type="password" id="apiKey" placeholder="本机 Ollama 不用填"></div>
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="model">模型</label><div class="hint">选不带“深度思考”的快速模型</div></div>
+      <div class="field-control"><input type="text" id="model" placeholder="gemma3:12b"></div>
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="analyzeModel">拆解句子用的模型</label><div class="hint">可选。语法分析难度大，可以单独换一个更强的模型；留空就用上面的模型</div></div>
+      <div class="field-control"><input type="text" id="analyzeModel" placeholder="和上面相同"></div>
+    </div>
+    <div class="field">
+      <div class="field-label"><span class="name">连接状态</span><div><span id="testResult" class="hint">还没测试</span></div></div>
+      <div class="field-control"><button id="testApi">测试连接</button></div>
+    </div>
+    <details class="help">
+      <summary>会发给 AI 的内容</summary>
+      <ol>
+        <li>你选中的词和它所在的句子、你选中的句子、网页上生词所在的句子。</li>
+        <li>网址和网页标题不会发送。用本机 Ollama 时，以上内容都不离开你的电脑。</li>
+        <li>API Key 只会发给你填写的接口地址。</li>
+      </ol>
+    </details>
+    <details class="help">
+      <summary>本机 Ollama 设置方法</summary>
+      <ol>
+        <li>从 ollama.com 下载安装 Ollama 并打开。</li>
+        <li>终端运行 <code>ollama pull gemma3:12b</code> 下载模型（约 8 GB）。</li>
+        <li>允许插件访问：终端运行 <code>launchctl setenv OLLAMA_ORIGINS "chrome-extension://*"</code>，再退出并重新打开 Ollama。</li>
+        <li>可选：<code>launchctl setenv OLLAMA_KEEP_ALIVE "1h"</code>，让模型在内存里多留一会。</li>
+        <li>想开机自动生效，见 README 里的“本机 Ollama 开机设置”。</li>
+      </ol>
+    </details>
+  </section>
+</main>
+<div class="toast" id="toast">已保存</div>
+<script type="module" src="options.js"></script>
+</body>
+</html>
