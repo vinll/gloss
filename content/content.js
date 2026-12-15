@@ -104,8 +104,10 @@
     @keyframes pop { from { opacity: 0; transform: translateY(4px) scale(.985); } to { opacity: 1; transform: none; } }
 
     .hd { display: flex; align-items: center; gap: 2px; min-height: 30px; }
-    .word { font: 600 22px/1.25 "New York", "Iowan Old Style", Charter, Georgia, serif; letter-spacing: -.01em; word-break: break-word; }
-    .ph { color: var(--fg2); font-size: 13px; margin-left: 10px; white-space: nowrap; }
+    /* 单词和音标一组：放不下时音标换到下一行，单词保持完整；只有一整行都放不下的超长词才断开 */
+    .wt { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; }
+    .word { font: 600 22px/1.25 "New York", "Iowan Old Style", Charter, Georgia, serif; letter-spacing: -.01em; overflow-wrap: anywhere; }
+    .ph { color: var(--fg2); font-size: 13px; white-space: nowrap; }
     .title { font-size: 12px; font-weight: 600; letter-spacing: .08em; color: var(--muted); }
     .sp { flex: 1; }
     .cnt { display: inline-block; margin: 1px 0 2px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; line-height: 19px; white-space: nowrap;
@@ -346,7 +348,7 @@
     const aiBox = h('div', { class: 'ai' }, h('div', { class: 'label' }, '句中意思'), aiBody);
     const cntEl = h('span', { class: 'cnt', hidden: '' });
     // 查询次数单独一行放在单词下面：放进标题行会把长单词挤成两行
-    openPopup([h('div', { class: 'hd' }, h('span', { class: 'word' }, word), phEl, h('span', { class: 'sp' }), speakBtn(word), star, closeBtn()), cntEl, baseEl, defsEl, aiBox], rect);
+    openPopup([h('div', { class: 'hd' }, h('div', { class: 'wt' }, h('span', { class: 'word' }, word), phEl), speakBtn(word), star, closeBtn()), cntEl, baseEl, defsEl, aiBox], rect);
 
     const state = { headword: null, inVocab: false, gloss: '', info: null, aiFailed: false };
 
@@ -659,12 +661,20 @@
     if (/^[A-Z]{4,}$/.test(w) && !/[AEIOUY]/.test(w)) return false; // XJZK 这种没有元音的大写串
     return true;
   };
+  // 一看就是代码的写法：出现一处就不弹（箭头函数、作用域、函数调用、模板字符串、HTML 标签、比较和逻辑运算、反引号、花括号、Windows 路径）
+  const CODE_RE = /=>|::|\w\(\)|\$\{|\w\.\w+\(|<\/?[a-z][\w-]*(\s[^<>]*)?\/?>|&&|\|\||[!=]==?|`|[{}]|[A-Za-z]:\\|\\[A-Za-z]/;
+  // 每行开头的引用、列表记号：> 引用（X、Reddit 上常见的 >a dedicated script）、- * • 列表、1. 1) 编号
+  const LINE_MARK = /^(?:[>»›]+|[-*+•·▪◦–—]|\(?\d{1,3}[.)])\s*/;
+  const EMOJI = /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{FE0F}\u{200D}]/gu;
   function looksLikeEnglish(text) {
-    if (/https?:\/\/|www\.|\S@\S|@\w|[{}<>=\\|`]|=>|::|\(\)|\$\{|\w\.\w+\(|(^|\s)--?[A-Za-z]/.test(text)) return false; // 最后一项：命令行参数 -m、--save
-    const tokens = text.split(' ');
-    const plain = tokens.filter(plainWord).length;
-    // 单词和短语：每个都得是正常单词；长一点的句子允许夹着数字、金额（In 2019, she had $40,000…）
-    return tokens.length <= 3 ? plain === tokens.length : plain / tokens.length >= 0.7;
+    const lines = text.split(/\n+/).map((l) => l.trim().replace(LINE_MARK, '')).filter(Boolean);
+    const t = lines.join(' ').replace(EMOJI, ' ').replace(/\s+/g, ' ').trim();
+    if (!t || CODE_RE.test(t)) return false;
+    const tokens = t.split(' ');
+    // 单词和短语（三个词以内）：每个都得是正常单词，网址、邮箱、@账号、命令行参数（-m、--save）都不算
+    if (tokens.length <= 3) return tokens.every(plainWord);
+    // 长一点的：大部分是正常单词就行，允许夹着数字、金额、@提到的人、网址、单个 > = | 符号（In 2019, she had $40,000…）
+    return tokens.filter(plainWord).length / tokens.length >= 0.7;
   }
 
   function rectOf(range) {
@@ -688,7 +698,7 @@
     const raw = sel.toString().replace(/\s+/g, ' ').trim();
     if (!raw || raw.length > 2000 || !/[a-z]/i.test(raw)) return;
     // 代码块、输入框、等宽字体里的不管；代码、账号、订单号、网址这类不是英文的也不管
-    if (inCode(sel.anchorNode) || inCode(sel.focusNode) || !looksLikeEnglish(raw)) return;
+    if (inCode(sel.anchorNode) || inCode(sel.focusNode) || !looksLikeEnglish(sel.toString())) return; // 原文带着换行，好认出每行开头的 > - 1.
     const cjk = (raw.match(/[　-鿿＀-￯]/g) || []).length;
     if (cjk > raw.length * 0.2) return;
     const anchor = sel.anchorNode;

@@ -68,6 +68,8 @@
   // ---------- 模拟 AI 接口 ----------
   const realFetch = window.fetch;
   window.fetch = async (url, opt) => {
+    // 本机语音识别服务不给网页跨域读结果（插件有权限，不受影响）：测试页经测试服务器的 /stt/ 转过去
+    if (String(url).startsWith('http://127.0.0.1:8178')) return realFetch(String(url).replace('http://127.0.0.1:8178', '/stt'), opt);
     if (!/mock\.ai|localhost:11434/.test(String(url))) return realFetch(url, opt);
     // 测试服务器把 /ollama/ 转给本机 Ollama：设了 __realAI 就用真模型
     if (window.__realAI) return realFetch(String(url).replace(/^https?:\/\/localhost:11434/, '/ollama'), opt);

@@ -152,8 +152,9 @@ function ytCall(fn) {
   return run;
 }
 
-// ---------- 本机 Whisper：听写 YouTube 视频的声音 ----------
-// 收到的是 16 kHz 单声道 16 位 PCM（base64），包成 WAV 发给 whisper-server
+// ---------- 本机语音识别：听写 YouTube 视频的声音 ----------
+// 收到的是 16 kHz 单声道 16 位 PCM（base64），包成 WAV 发给本机服务（Gloss 语音识别：Parakeet，services/stt_server.py）。
+// 接口沿用以前 whisper.cpp 的 /inference，所以这里和设置里的名字还叫 whisper
 function wavFromPcm(pcm, rate = 16000) {
   const head = new DataView(new ArrayBuffer(44));
   const str = (o, t) => [...t].forEach((c, i) => head.setUint8(o + i, c.charCodeAt(0)));
@@ -184,16 +185,16 @@ function whisperRun(pcmB64, prompt) {
     fd.append('response_format', 'verbose_json');
     fd.append('temperature', '0');
     fd.append('language', 'en');
-    // 提示词：前面一句带口头语的话，让 Whisper 照实记下 um、uh、you know 和重复的词（不加它会把这些“清理”掉）；
-    // 后面接视频标题，人名、专有名词更容易听对
+    // 提示词：给 Whisper 用的（带口头语的一句话 + 视频标题）。Parakeet 不看提示词，换回 Whisper 时还用得上，就留着；
+    // Parakeet 删掉的口头语和重复词由 youtube.js 的 restoreFillers 按自动字幕补回
     fd.append('prompt', `Um, uh, so, you know, I- I mean, it's, it's like, hmm. ${String(prompt || '').slice(0, 160)}`);
     let res;
     try {
       res = await fetch(`${s.whisperUrl.replace(/\/+$/, '')}/inference`, { method: 'POST', body: fd, signal: AbortSignal.timeout(60000) });
     } catch (e) {
-      throw new Error(e?.name === 'TimeoutError' ? '本机 Whisper 一分钟没有回应' : '连不上本机 Whisper（Gloss 语音识别）');
+      throw new Error(e?.name === 'TimeoutError' ? '本机语音识别一分钟没有回应' : '连不上本机语音识别（Gloss 语音识别）');
     }
-    if (!res.ok) throw new Error(`Whisper 出错：${res.status}`);
+    if (!res.ok) throw new Error(`本机语音识别出错：${res.status}`);
     const j = await res.json();
     // 只留插件要用的：每段的静音概率、平均置信度，和每个词（其实是词片段）的文字、起止秒数、概率
     return (j.segments || []).map((g) => ({
@@ -323,7 +324,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse({ ok: false, error: '没有权限' });
     return false;
   }
-  Promise.resolve()
+  migrated // 先等换模型那一步做完，免得刚启动的第一个请求还读到旧模型
     .then(() => h(msg))
     .then((data) => {
       // 设置发给网页里的脚本时去掉 API Key：它们只需要知道 AI 能不能用（aiReady），不需要 Key 本身
@@ -350,6 +351,7 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener(async (msg) => {
     const isWord = msg.kind === 'word';
     const isAnalyze = msg.kind === 'analyze';
+    await migrated;
     let settings = await getSettings();
     if (isAnalyze && settings.analyzeModel.trim()) settings = { ...settings, model: settings.analyzeModel.trim() };
     const key = isWord ? `w|${msg.word}|${msg.sentence}` : isAnalyze ? `a|${settings.model}|${msg.text}` : `s|${msg.text}`;
@@ -378,3 +380,15 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
   chrome.action.setBadgeText({ text: '' });
   if (reason === 'install') chrome.runtime.openOptionsPage();
 });
+
+// 1.0.3 起本机默认模型从 gemma3:12b 换成 gemma4:26b（同一套题更准、快 2～5 倍）。
+// 每次后台启动都检查一次，只换一次：不只靠 onInstalled（它没触发到时，设置里会一直留着已经删掉的 gemma3，查词就报“本地还没有模型”）；
+// 换过之后打上记号，以后用户自己再改回 gemma3（内存小的电脑）也不会被换掉
+async function migrateModel() {
+  const { settings, modelMigrated } = await chrome.storage.local.get(['settings', 'modelMigrated']);
+  if (modelMigrated) return;
+  const patch = {};
+  for (const k of ['model', 'analyzeModel', 'ytModel']) if (settings?.[k] === 'gemma3:12b') patch[k] = 'gemma4:26b';
+  await chrome.storage.local.set({ modelMigrated: 1, ...(Object.keys(patch).length && { settings: { ...settings, ...patch } }) });
+}
+const migrated = migrateModel().catch(() => {});

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gloss · 拾词",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Gloss（拾词）读英文时顺手拾词：划词释义、AI 句中意思、长难句拆解、YouTube 中英字幕、真人感发音、生词高亮与艾宾浩斯复习",
   "icons": {
     "16": "icons/icon16.png",

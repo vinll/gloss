@@ -49,19 +49,23 @@
     const events = JSON.parse(json).events || [];
     const raw = [];
     const words = [];
-    for (const ev of events) {
-      if (!ev.segs) continue;
+    const evs = events.filter((ev) => ev.segs && ev.segs.map((s) => s.utf8).join('').trim());
+    evs.forEach((ev, i) => {
       const text = ev.segs.map((s) => s.utf8).join('').replace(/\s+/g, ' ').trim();
-      if (!text) continue;
       const s = ev.tStartMs || 0;
       raw.push({ s, e: s + (ev.dDurationMs || 2000), text });
-      if (kind === 'asr') {
-        for (const seg of ev.segs) {
-          const t = s + (seg.tOffsetMs || 0);
-          for (const w of seg.utf8.split(/\s+/)) if (w) words.push({ w, t });
-        }
-      }
-    }
+      if (kind !== 'asr') return;
+      // 自动字幕一般每个词一个片段、带时间；但有的视频（或视频的某些段落）是一整行一个片段，行里的词没有各自的时间。
+      // 这种按字数把这一行的时间（到下一行开始为止）平均分给每个词，不然整行的词都挤在行首那一刻，
+      // 按时间和听写结果对照的地方（段首半个词、补口头语、逐句核对）都会对错
+      const end = Math.min(s + (ev.dDurationMs || 2000), evs[i + 1]?.tStartMs ?? Infinity);
+      ev.segs.forEach((seg, j) => {
+        const a = s + (seg.tOffsetMs || 0);
+        const b = Math.max(a, j + 1 < ev.segs.length ? s + (ev.segs[j + 1].tOffsetMs || 0) : end);
+        const ws = seg.utf8.split(/\s+/).filter(Boolean);
+        ws.forEach((w, k) => words.push({ w, t: Math.round(a + ((b - a) * k) / ws.length) }));
+      });
+    });
     return { raw, words };
   }
 
@@ -329,7 +333,9 @@
     }
   }
 
-  // ================= 本机 Whisper 听写（只有自动字幕时） =================
+  // ================= 本机听写（只有自动字幕时） =================
+  // 现在用的是 Parakeet（services/stt_server.py），接口和以前的 Whisper 一样，下面的变量名、注释里的 Whisper 指的就是这个听写服务。
+  // 为 Whisper 写的检查（重复、编字、和自动字幕对照）对 Parakeet 照样有用，留着
   // 截取播放器已经缓冲好的声音（比播放进度领先几十秒），交给本机 Whisper，听写结果替换自动字幕。
   // 播放位置附近还没听写好时先显示原始自动字幕，结果一到就换上，所以字幕不会晚出来。
   const WHISPER_LEAD = 4 * 60 * 1000;
@@ -403,11 +409,24 @@
       if (a >= re - 800) continue;
       if (a > t + WHISPER_LEAD) return null;
       const nextCov = st.wcov.map(([cs]) => cs).filter((cs) => cs > a).sort((x, y) => x - y)[0] ?? Infinity;
-      const b = Math.min(re, a + 28000, nextCov);
-      const videoEnd = dur > 0 && b >= dur - 1500;
+      // 离结尾不到 8 秒就一次听到底，免得最后剩一小截
+      const cap = dur > 0 && dur - (a + 28000) < 8000 ? dur : a + 28000;
+      let b = Math.min(re, cap, nextCov);
+      const atEnd = dur > 0 && re >= dur - 300; // 缓冲到了视频结尾
+      const videoEnd = atEnd && b === re;
+      // 快到结尾但还没缓冲完：等一等，让最后一段连着结尾一起听（不然最后一个词会被切掉）。
+      // 播放快追上缓冲区了还没缓冲到结尾（声音比视频短一点之类），就不等了
+      if (b === re && !atEnd && dur > 0 && dur - re < 8000 && re - t > 5000) return null;
       // 只缓冲了一小段：等多缓冲一些再听写，免得把句子切碎
       if (b === re && !videoEnd && b - a < 12000) return null;
-      return { from: a, to: b, open: b !== nextCov && !videoEnd };
+      const open = b !== nextCov && !videoEnd;
+      // 终点也挪到停顿处：缓冲区的尽头、28 秒的上限都可能落在一个词中间，
+      // 下一段又从这里接着听，会把半个词（ideas 的尾音）听成一个多出来的词（is）
+      if (open) {
+        const p = pauseBefore(st, b);
+        if (p - a >= 8000) b = p;
+      }
+      return { from: a, to: b, open };
     }
     return null;
   }
@@ -444,7 +463,7 @@
     const i16 = new Int16Array(pcm.length);
     for (let i = 0; i < pcm.length; i++) i16[i] = Math.max(-1, Math.min(1, pcm[i])) * 0x7fff;
     const res = await send('whisper', { pcm: toBase64(new Uint8Array(i16.buffer)), prompt: st.title });
-    if (!res?.ok) throw new Error(res?.error || 'Whisper 没有响应');
+    if (!res?.ok) throw new Error(res?.error || '本机语音识别没有响应');
     if (st !== V) return;
     applyWhisper(st, job.from, to, job.open && to >= job.to - 50, res.data || []);
   }
@@ -607,6 +626,15 @@
         broken = false;
       }
     }
+    // 段首半个词：开头 0.3 秒内听到的词，自动字幕在这附近又没有，多半是上一个词被切开后剩下的尾音
+    if (words.length > 1 && words[0].s - from < 300) {
+      const k = key(words[0].w);
+      const near = st.words.some((x) => x.t >= from - 1000 && x.t < from + 1000 && key(x.w) === k);
+      if (k && !near) {
+        st.log?.push(['whisper-cut-word', Math.round(from), words[0].w]);
+        words.shift();
+      }
+    }
     // 检查一：陷入重复（the idea of the technology, the idea of the technology…）——从重复开始的地方整段截掉
     let end = to;
     const rep = repeatAt(words.map((x) => key(x.w)));
@@ -661,14 +689,47 @@
         hit++;
         bag.set(k, bag.get(k) - 1);
       }
-      const bad = near.length >= 3 ? mine.length >= 4 && hit / mine.length < 0.3 : mine.length >= 6;
+      // 一长串没有标点：听写偶尔整段不加标点，断不了句，会变成一句几十个词的字幕。也交回去，由 AI 按自动字幕加标点断句
+      const noPunct = mine.length > 20 && !/[,.?!;:—]/.test(x.en.replace(/[.?!…]["'”’)\]]*$/, ''));
+      const bad = noPunct || (near.length >= 3 ? mine.length >= 4 && hit / mine.length < 0.3 : mine.length >= 6);
       if (bad) {
-        dropped.push([x.s, sents[i + 1]?.s ?? end]);
+        dropped.push([x.s, sents[i + 1]?.s ?? end, sents[i + 1], sents[i - 1]]);
         st.log?.push(['whisper-drop', Math.round(x.s), x.en.slice(0, 40)]);
       }
       return !bad;
     });
 
+    // 丢掉的句子交回自动字幕显示；但自动字幕的时间和 Whisper 差半秒到一秒，
+    // 下一句（留下的）开头几个词常落在丢掉的时间段里，会显示两遍。和下一句开头对得上的词算下一句的
+    // 起点也一样：自动字幕里落在丢掉的句子开始之前一点、却不属于上一句的词（整行字幕的词时间是估的，前后差个把秒），
+    // 也算丢掉的这段，交给 AI；否则这几个词哪边都不显示（“Can we verify…”丢了“Can we”）
+    for (const d of dropped) {
+      if (!d[3] || !kept.includes(d[3])) continue;
+      const tailP = d[3].en.split(/\s+/).map(key).filter(Boolean);
+      const cand = st.words.filter((w) => w.t >= d[0] - 2500 && w.t < d[0] && !/^\[.*\]$/.test(w.w));
+      let found = false;
+      for (let n = Math.min(4, tailP.length); n > 0 && !found; n--) {
+        if (n === 1 && tailP[tailP.length - 1].length < 4) break; // 只对上一个 the、and 这种短词不算数
+        for (let j = cand.length - 1; j >= n - 1; j--) {
+          if (cand.slice(j - n + 1, j + 1).every((w, k) => key(w.w) === tailP[tailP.length - n + k])) {
+            if (cand[j + 1]) d[0] = cand[j + 1].t;
+            found = true;
+            break;
+          }
+        }
+      }
+    }
+    for (const d of dropped) {
+      if (!d[2] || !kept.includes(d[2])) continue;
+      const head = d[2].en.split(/\s+/).map(key).filter(Boolean);
+      const tail = st.words.filter((w) => w.t >= Math.max(d[0], d[1] - 2500) && w.t < d[1] && !/^\[.*\]$/.test(w.w));
+      for (let n = Math.min(tail.length, head.length); n > 0; n--) {
+        if (tail.slice(-n).every((w, j) => key(w.w) === head[j])) {
+          d[1] = tail[tail.length - n].t;
+          break;
+        }
+      }
+    }
     st.sents = st.sents.filter((x) => x.s < from - 50 || x.s >= end);
     kept.forEach((x) => {
       const next = sents[sents.indexOf(x) + 1];
@@ -707,7 +768,7 @@
         if (job.from > nowMs() + 20000 && st.busy) break;
         const t0 = performance.now();
         await whisperJob(st, job);
-        st.log?.push(['whisper', Math.round(performance.now() - t0), Math.round((job.to - job.from) / 1000)]);
+        st.log?.push(['whisper', Math.round(performance.now() - t0), Math.round(job.from), Math.round(job.to)]);
         st.wFails = 0;
         st.ver++;
         render();
@@ -720,7 +781,7 @@
       if (st.wFails >= 3) {
         st.wState = 'off';
         audioOff(st);
-        setStatus(`本机 Whisper 出错，改用 AI 按文字纠错：${e.message}`, 8000, true);
+        setStatus(`本机语音识别出错，改用 AI 按文字纠错：${e.message}`, 8000, true);
         pump();
       }
     } finally {
@@ -731,8 +792,8 @@
   // ================= 按视频保存处理结果 =================
   let saveTimer;
   function cacheKey(st) {
-    // :2 = 保留口头语和重复词之后的版本（旧版本删过这些，不再用）；Whisper 的 :3 = 修好跨段断词之后的版本
-    if (st.kind === 'asr' && st.wState === 'ok') return `${st.id}:asr:whisper:3`;
+    // :2 = 保留口头语和重复词之后的版本（旧版本删过这些，不再用）；:6 = 没标点的长句交回 AI、整行自动字幕按字数分时间；:5 = 换成 Parakeet 听写；Whisper 的 :4 = 分段起止都落在停顿处之后的版本（:3 修好了跨段断词）
+    if (st.kind === 'asr' && st.wState === 'ok') return `${st.id}:asr:whisper:6`;
     return `${st.id}:${st.kind}${st.kind === 'asr' ? `:${settings.ytFixAsr ? 'fix' : 'raw'}` : ''}:2`;
   }
   function scheduleSave() {
@@ -785,6 +846,8 @@
       return;
     }
     st.kind = r.kind;
+    if (r.kind === 'asr') asrVideos.add(videoId);
+    else asrVideos.delete(videoId);
     st.title = r.title;
     try {
       Object.assign(st, parseJson3(r.json, r.kind));
@@ -818,6 +881,7 @@
       }
     }
     st.ready = true; // 之前存的结果恢复完了，可以开始处理
+    renderMenu(); // 菜单开着的话，按加载好的状态刷新（比如 Whisper 有没有在运行）
     if (st.wState !== 'ok') audioOff(st); // 不用 Whisper（有作者字幕、关了、没在运行）：不必再截这个视频的声音
     st.ver++;
     render();
@@ -830,9 +894,9 @@
       done
         ? '已载入之前处理好的字幕'
         : st.wState === 'ok'
-          ? '自动生成的字幕：本机 Whisper 正在听写，AI 翻译'
+          ? '自动生成的字幕：本机语音识别正在听写，AI 翻译'
           : st.kind === 'asr'
-            ? `${whisperDown ? '本机 Whisper 没在运行。' : ''}自动生成的字幕：AI 正在断句${settings.ytFixAsr ? '、纠错' : ''}并翻译`
+            ? `${whisperDown ? '本机语音识别没在运行。' : ''}自动生成的字幕：AI 正在断句${settings.ytFixAsr ? '、纠错' : ''}并翻译`
             : '作者上传的字幕：AI 正在翻译',
       whisperDown ? 6000 : 4000
     );
@@ -864,7 +928,10 @@
       window.addEventListener('mouseup', onRelease, true);
       // 在字幕以外的地方按下鼠标（点视频画面、点网页），字幕里的选中就不要了
       window.addEventListener('mousedown', (e) => {
-        if (!e.composedPath().includes(root)) clearSubtitleSelection();
+        const path = e.composedPath();
+        if (!path.includes(root)) clearSubtitleSelection();
+        // 记下是不是按在播放器上（视频画面、控制条）：这一下关掉卡片时，要等 YouTube 自己处理完这次点击再决定播不播
+        downOnPlayer = !path.includes(root) && !path.includes(menuEl) && path.some((n) => n.id === 'movie_player');
       }, true);
       zhEl.addEventListener('click', onSentenceClick);
       resizeObs = new ResizeObserver(() => sizeFont());
@@ -908,6 +975,7 @@
 
   // ---------- G 按钮的设置菜单（样式和 YouTube 自己的设置菜单一致） ----------
   let menuEl;
+  const asrVideos = new Set(); // 已知只有自动字幕的视频（重新加载时菜单用它判断要不要显示 Whisper 开关）
   function toggleMenu(open) {
     const player = document.getElementById('movie_player');
     if (!player) return;
@@ -949,9 +1017,10 @@
     }));
     rows.push(row('中文字幕', settings.ytShowZh !== false, () => saveSetting('ytShowZh', settings.ytShowZh === false)));
     // 只有自动字幕的视频才用得上 Whisper
-    if (V?.kind === 'asr') {
-      const down = settings.ytWhisper && V.wState === 'off';
-      rows.push(row('用本机 Whisper 听写', !!settings.ytWhisper, () => saveSetting('ytWhisper', !settings.ytWhisper), down ? '没在运行' : ''));
+    // 切换 Whisper 会重新加载当前视频，加载那几秒还不知道字幕类型：按之前记下的类型照常显示这一项，不让它消失
+    if (V?.kind === 'asr' || (V && !V.ready && asrVideos.has(V.id))) {
+      const down = V.ready && settings.ytWhisper && V.wState === 'off'; // 检查完才提示“没在运行”
+      rows.push(row('用本机语音识别听写', !!settings.ytWhisper, () => saveSetting('ytWhisper', !settings.ytWhisper), down ? '没在运行' : ''));
     }
     const more = h('div', 'gm-row gm-link', '更多设置…');
     more.addEventListener('click', () => {
@@ -1064,6 +1133,7 @@
   // ================= 点词、点句 =================
   let pausedByUs = false;
   let resumeTimer;
+  let downOnPlayer = false;
   function pauseForPopup() {
     clearTimeout(resumeTimer);
     const v = video();
@@ -1076,11 +1146,16 @@
       ui.onHide = () => {
         // 关掉弹窗后接着播；如果是马上又点了别的词，就不播
         clearSubtitleSelection();
-        resumeTimer = setTimeout(() => {
-          if (pausedByUs) video()?.play();
+        const resume = () => {
+          if (pausedByUs && video()?.paused) video().play();
           pausedByUs = false;
           if (window.__glossUI) window.__glossUI.onHide = null;
-        }, 250);
+        };
+        // 点视频画面关掉的：YouTube 会在松开后约 0.2 秒切换一次播放/暂停（它要先分清单击还是双击）。
+        // 我们抢先播了，它再一切换就又停了，得再点一下。所以等它切换完：它已经播了就不管，没播（拖走了、点的是进度条）再由我们播
+        if (downOnPlayer) {
+          window.addEventListener('mouseup', () => (resumeTimer = setTimeout(resume, 500)), { capture: true, once: true });
+        } else resumeTimer = setTimeout(resume, 250);
       };
   }
   const watchUrl = (ms) => `https://www.youtube.com/watch?v=${V.id}&t=${Math.floor(ms / 1000)}s`;

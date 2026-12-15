@@ -127,7 +127,7 @@
       <input type="checkbox" class="switch" id="ytFixAsr">
     </div>
     <div class="field">
-      <div class="field-label"><label for="ytWhisper">用本机 Whisper 听写</label><div class="hint">只有自动字幕时，直接听视频声音重新识别，比按文字纠错准，声音不离开电脑。截取的是播放器已经缓冲好的声音，字幕不会晚出来。<span id="whisperStatus"></span></div></div>
+      <div class="field-label"><label for="ytWhisper">用本机语音识别听写</label><div class="hint">只有自动字幕时，用本机 Parakeet 直接听视频声音重新识别，比按文字纠错准，声音不离开电脑。截取的是播放器已经缓冲好的声音，字幕不会晚出来。<span id="whisperStatus"></span></div></div>
       <input type="checkbox" class="switch" id="ytWhisper">
     </div>
     <div class="field">
@@ -145,7 +145,7 @@
         <div class="field-control">
           <select id="ytPreset">
             <option value="">自定义</option>
-            <option value="http://localhost:11434/v1|gemma3:12b">本机 Ollama</option>
+            <option value="http://localhost:11434/v1|gemma4:26b">本机 Ollama</option>
             <option value="https://generativelanguage.googleapis.com/v1beta/openai|gemini-2.5-flash">Google Gemini</option>
             <option value="https://api.openai.com/v1|gpt-4o-mini">OpenAI</option>
           </select>
@@ -184,7 +184,7 @@
       <div class="field-control">
         <select id="preset">
           <option value="">自定义</option>
-          <option value="http://localhost:11434/v1|gemma3:12b">本机 Ollama（推荐）</option>
+          <option value="http://localhost:11434/v1|gemma4:26b">本机 Ollama（推荐）</option>
           <option value="https://generativelanguage.googleapis.com/v1beta/openai|gemini-2.5-flash">Google Gemini</option>
           <option value="https://api.openai.com/v1|gpt-4o-mini">OpenAI</option>
         </select>
@@ -200,7 +200,7 @@
     </div>
     <div class="field">
       <div class="field-label"><label for="model">模型</label><div class="hint">选不带“深度思考”的快速模型</div></div>
-      <div class="field-control"><input type="text" id="model" placeholder="gemma3:12b"></div>
+      <div class="field-control"><input type="text" id="model" placeholder="gemma4:26b"></div>
     </div>
     <div class="field">
       <div class="field-label"><label for="analyzeModel">拆解句子用的模型</label><div class="hint">可选。语法分析难度大，可以单独换一个更强的模型；留空就用上面的模型</div></div>
@@ -222,7 +222,7 @@
       <summary>本机 Ollama 设置方法</summary>
       <ol>
         <li>从 ollama.com 下载安装 Ollama 并打开。</li>
-        <li>终端运行 <code>ollama pull gemma3:12b</code> 下载模型（约 8 GB）。</li>
+        <li>终端运行 <code>ollama pull gemma4:26b</code> 下载模型（约 16 GB，运行时占 18 GB 左右内存，建议电脑内存 32 GB 以上）。</li>
         <li>允许插件访问：终端运行 <code>launchctl setenv OLLAMA_ORIGINS "chrome-extension://*"</code>，再退出并重新打开 Ollama。</li>
         <li>可选：<code>launchctl setenv OLLAMA_KEEP_ALIVE "1h"</code>，让模型在内存里多留一会。</li>
         <li>想开机自动生效，见 README 里的“本机 Ollama 开机设置”。</li>

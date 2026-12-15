@@ -1,7 +1,7 @@
 #!/bin/sh
 # Gloss 本机服务一键安装（macOS）：
 #   1. Kokoro 朗读  → ~/.kokoro-tts（约 450 MB）
-#   2. Whisper 听写 → ~/.gloss-whisper（约 600 MB，需要 Xcode 命令行工具来编译）
+#   2. Parakeet 听写 → ~/.gloss-parakeet（约 2.8 GB，只支持苹果芯片）
 #   3. 登录后台项：Gloss 朗读服务、Gloss 语音识别、Gloss Ollama 设置
 # 已经装好的部分会跳过，重复运行没关系。卸载后台项：sh services/install_background_items.sh uninstall
 # AI 翻译和讲解用的 Ollama 体积大，不在这里装，见 README 的“本机 Ollama”。
@@ -10,8 +10,8 @@ cd "$(dirname "$0")"
 echo "== 1/3 Kokoro 朗读 =="
 sh services/install_kokoro.sh
 echo
-echo "== 2/3 Whisper 听写 =="
-sh services/install_whisper.sh
+echo "== 2/3 Parakeet 听写 =="
+sh services/install_parakeet.sh
 echo
 echo "== 3/3 登录后台项 =="
 sh services/install_background_items.sh

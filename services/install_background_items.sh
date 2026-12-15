@@ -2,8 +2,8 @@
 # 安装 Gloss 插件的两个登录后台项，并让它们在“系统设置 › 通用 › 登录项与扩展”里显示成看得懂的名字：
 #   Gloss 朗读服务     本机 Kokoro 语音（127.0.0.1:8880），见 services/server.py；要先运行 services/install_kokoro.sh，没装就跳过这一项
 #   Gloss Ollama 设置  登录时给 Ollama 设置 OLLAMA_ORIGINS 和 OLLAMA_KEEP_ALIVE
-#   Gloss 语音识别     本机 Whisper（127.0.0.1:8178），只有自动字幕的 YouTube 视频用它听写；
-#                      要先运行 services/install_whisper.sh，没装就跳过这一项
+#   Gloss 语音识别     本机 Parakeet（127.0.0.1:8178），只有自动字幕的 YouTube 视频用它听写，见 services/stt_server.py；
+#                      要先运行 services/install_parakeet.sh，没装就跳过这一项（旧版的 Whisper 后台项会自动去掉）
 # 系统设置按可执行文件取名，直接跑 python 或 sh 就只显示 “python”“sh”。
 # 所以每个后台项包一层只有名字和图标的小 app，launchd 运行 app 里的脚本。
 #
@@ -23,16 +23,17 @@ TTS_LABEL=local.kokoro-tts
 ENV_APP="Gloss Ollama 设置"
 ENV_LABEL=local.ollama-env
 STT_APP="Gloss 语音识别"
-STT_LABEL=local.gloss-whisper
-WHISPER="$HOME/.gloss-whisper"
+STT_LABEL=local.gloss-stt
+PARAKEET="$HOME/.gloss-parakeet"
+OLD_STT_LABEL=local.gloss-whisper  # 1.0.3 以前用 Whisper 的后台项
 
 if [ "${1:-}" = uninstall ]; then
-  for label in $TTS_LABEL $ENV_LABEL $STT_LABEL; do
+  for label in $TTS_LABEL $ENV_LABEL $STT_LABEL $OLD_STT_LABEL; do
     launchctl bootout "gui/$UID_/$label" 2>/dev/null || true
     rm -f "$AGENTS/$label.plist"
   done
   rm -rf "$DEST/$TTS_APP.app" "$DEST/$ENV_APP.app" "$DEST/$STT_APP.app"
-  echo "已卸载。Kokoro 和 Whisper 的模型、程序还在 ~/.kokoro-tts 和 ~/.gloss-whisper，不需要可以删掉这两个文件夹。"
+  echo "已卸载。Kokoro 和 Parakeet 的模型、程序还在 ~/.kokoro-tts 和 ~/.gloss-parakeet，不需要可以删掉这两个文件夹。"
   exit 0
 fi
 
@@ -129,21 +130,24 @@ fi
 EOF
 write_agent $ENV_LABEL "$ENV_APP" local.gloss.ollama-env gloss-ollama-env /tmp/ollama-env.log ''
 
-# ---------- Gloss 语音识别（Whisper） ----------
-if [ -x "$WHISPER/src/build/bin/whisper-server" ] && [ -s "$WHISPER/models/ggml-large-v3-turbo-q5_0.bin" ]; then
-  make_app "$STT_APP" local.gloss.whisper gloss-whisper <<'EOF'
+# ---------- Gloss 语音识别（Parakeet） ----------
+# 旧版的 Whisper 后台项：停掉并删除（两者都用 8178 端口）
+launchctl bootout "gui/$UID_/$OLD_STT_LABEL" 2>/dev/null || true
+rm -f "${AGENTS:?}/${OLD_STT_LABEL:?}.plist"
+if [ -x "$PARAKEET/venv/bin/python" ] && [ -s "$PARAKEET/server.py" ] && [ -s "$PARAKEET/models/parakeet-tdt-0.6b-v2/model.safetensors" ]; then
+  make_app "$STT_APP" local.gloss.stt gloss-stt <<'EOF'
 #!/bin/sh
-# Gloss 插件的本机语音识别：Whisper large-v3-turbo，监听 127.0.0.1:8178
-W="$HOME/.gloss-whisper"
-exec "$W/src/build/bin/whisper-server" -m "$W/models/ggml-large-v3-turbo-q5_0.bin" --host 127.0.0.1 --port 8178 -l en -t 8 -sns
+# Gloss 插件的本机语音识别：Parakeet TDT 0.6B v2（parakeet-mlx），监听 127.0.0.1:8178
+cd "$HOME/.gloss-parakeet" || exit 1
+exec "$HOME/.gloss-parakeet/venv/bin/python" -I "$HOME/.gloss-parakeet/server.py"
 EOF
-  write_agent $STT_LABEL "$STT_APP" local.gloss.whisper gloss-whisper "$WHISPER/server.log" \
+  write_agent $STT_LABEL "$STT_APP" local.gloss.stt gloss-stt "$PARAKEET/server.log" \
     '  <key>KeepAlive</key><true/>
   <key>ProcessType</key><string>Interactive</string>'
   LABELS="$LABELS $STT_LABEL"
   INSTALLED="$INSTALLED、$STT_APP"
 else
-  echo "没找到 Whisper（先运行 services/install_whisper.sh），跳过“$STT_APP”"
+  echo "没找到 Parakeet（先运行 services/install_parakeet.sh），跳过“$STT_APP”"
 fi
 
 # ---------- 重新加载 ----------

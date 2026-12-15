@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <title>YouTube 字幕测试（模拟播放器）</title>
   <!-- 由测试服务器在 /watch?v=TEST 提供；?mode=asr 只给自动字幕，?ai=real 用本机 Ollama 真模型；
-       ?v=BAKERY&audio=fake 用一段 55 秒的测试语音模拟播放器缓冲区（领先 ?lead= 秒，默认 40），测本机 Whisper 听写；
+       ?v=BAKERY&audio=fake 用一段 55 秒的测试语音模拟播放器缓冲区（领先 ?lead= 秒，默认 40），测本机听写（Parakeet）；
        ?v=AMODEI&audio=replay 回放一次真实对比测试里 Whisper 的输出（含重复循环和开头乱猜），测插件的检查 -->
   <link rel="stylesheet" href="/content/content.css">
   <link rel="stylesheet" href="/content/youtube.css">
@@ -38,21 +38,33 @@
   Object.defineProperty(v, 'currentTime', { get: () => T, set: (x) => (T = x) });
   Object.defineProperty(v, 'paused', { get: () => paused });
   const vid = q.get('v') || 'TEST';
-  Object.defineProperty(v, 'duration', { get: () => ({ BAKERY: 55, AMODEI: 4861 })[vid] || 600 });
+  Object.defineProperty(v, 'duration', { get: () => ({ BAKERY: 55, AMODEI: 4861, AMODEI2: 4861 })[vid] || 600 });
   v.play = () => { paused = false; __log.push('play'); return Promise.resolve(); };
   v.pause = () => { paused = true; __log.push('pause'); };
   // 和 YouTube 一样：点视频画面切换播放/暂停
-  v.addEventListener('click', () => (paused ? v.play() : v.pause()));
+  // 和真的 YouTube 一样：单击后约 0.2 秒才切换播放/暂停（它要先分清单击还是双击），按那时的状态切
+  v.addEventListener('click', () => setTimeout(() => (paused ? v.play() : v.pause()), 210));
   setInterval(() => { if (!paused) T += 0.1; document.getElementById('clock').textContent = `${T.toFixed(1)}s ${paused ? '暂停' : '播放中'}`; }, 100);
   // 假的播放器接口：和真 YouTube 一样，字幕地址本身没有令牌，打开字幕时播放器才会带着令牌去请求
-  const asrOnly = q.get('mode') === 'asr' || vid === 'BAKERY' || vid === 'AMODEI';
+  const asrOnly = q.get('mode') === 'asr' || vid === 'BAKERY' || vid.startsWith('AMODEI');
   const player = document.getElementById('movie_player');
   const asrTrack = { languageCode: 'en', kind: 'asr', vssId: 'a.en', baseUrl: `/api/timedtext?v=${vid}&lang=en&kind=asr` };
   const manualTrack = { languageCode: 'en', vssId: '.en', baseUrl: `/api/timedtext?v=${vid}&lang=en&name=English` };
   player.getPlayerResponse = () => ({
-    videoDetails: { videoId: vid, title: ({ BAKERY: 'The baker of Fenwick Street', AMODEI: 'Extended Interview: Anthropic CEO Dario Amodei' })[vid] || 'Inside the Mind of a Master Procrastinator | Tim Urban | TED', lengthSeconds: '600' },
+    videoDetails: { videoId: vid, title: ({ BAKERY: 'The baker of Fenwick Street', AMODEI: 'Extended Interview: Anthropic CEO Dario Amodei', AMODEI2: 'Extended Interview: Anthropic CEO Dario Amodei' })[vid] || 'Inside the Mind of a Master Procrastinator | Tim Urban | TED', lengthSeconds: '600' },
     captions: { playerCaptionsTracklistRenderer: { captionTracks: asrOnly ? [asrTrack] : [manualTrack, asrTrack] } },
   });
+  // ?nopunct=1：把听写结果里的标点全去掉、改成小写（模拟 Parakeet 偶尔整段不加标点），测插件交回 AI 断句的兜底
+  if (q.get('nopunct')) {
+    const f0 = window.fetch;
+    window.fetch = async (url, opt) => {
+      const r = await f0(url, opt);
+      if (!String(url).includes('/inference')) return r;
+      const j = await r.json();
+      for (const g of j.segments || []) for (const w of g.words || []) w.word = w.word.replace(/[.,?!;:]/g, '').toLowerCase();
+      return new Response(JSON.stringify(j));
+    };
+  }
   player.loadModule = () => {};
   player.setOption = () => {
     document.querySelector('.ytp-subtitles-button').setAttribute('aria-pressed', 'true');
@@ -67,7 +79,9 @@
   // 模拟播放器缓冲区里的声音：从测试语音里切出要的时间段，包成 WAV 回给插件
   if (q.get('audio') === 'fake') {
     let pcm = null;
-    fetch('/fx/speech16k.wav').then((r) => r.arrayBuffer()).then((b) => {
+    // ?afile= 换一段测试声音（放在测试服务器的 /fx/ 下），?aoff= 这段声音在视频里从第几毫秒开始
+    const aoff = Number(q.get('aoff') || 0);
+    fetch(`/fx/${q.get('afile') || 'speech16k.wav'}`).then((r) => r.arrayBuffer()).then((b) => {
       const dv = new DataView(b);
       for (let o = 12; o < b.byteLength - 8; ) {
         const id = String.fromCharCode(...new Uint8Array(b, o, 4)), size = dv.getUint32(o + 4, true);
@@ -85,12 +99,12 @@
     addEventListener('message', (e) => {
       const d = e.data;
       if (e.source !== window || !pcm || !String(d?.type).startsWith('gloss-yt-audio-')) return;
-      const bufEnd = Math.min(pcm.length / 16, T * 1000 + lead);
-      if (d.type === 'gloss-yt-audio-info') return window.postMessage({ type: 'gloss-yt-audio', id: d.id, ok: true, ranges: [[0, bufEnd]] }, location.origin);
-      const a = Math.max(0, Math.floor(d.from * 16)), b = Math.min(pcm.length, Math.floor(Math.min(d.to, bufEnd) * 16));
+      const bufEnd = Math.min(aoff + pcm.length / 16, T * 1000 + lead);
+      if (d.type === 'gloss-yt-audio-info') return window.postMessage({ type: 'gloss-yt-audio', id: d.id, ok: true, ranges: [[aoff, bufEnd]] }, location.origin);
+      const a = Math.max(0, Math.floor((d.from - aoff) * 16)), b = Math.min(pcm.length, Math.floor((Math.min(d.to, bufEnd) - aoff) * 16));
       const buf = wav(pcm.subarray(a, b));
       __log.push(['audio-get', Math.round(d.from), Math.round(Math.min(d.to, bufEnd))]);
-      window.postMessage({ type: 'gloss-yt-audio', id: d.id, ok: true, startMs: a / 16, buffer: buf }, location.origin, [buf]);
+      window.postMessage({ type: 'gloss-yt-audio', id: d.id, ok: true, startMs: aoff + a / 16, buffer: buf }, location.origin, [buf]);
     });
   }
 </script>

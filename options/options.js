@@ -108,13 +108,15 @@ function fill(s, keys = fields) {
     else el.value = s[k];
   }
 }
+let saving = Promise.resolve(); // 最近一次写入；试听前要等它写完，不然会用旧音色读
 async function savePatch() {
   const now = read();
   const patch = {};
   for (const k of Object.keys(now)) if (now[k] !== shown[k]) patch[k] = now[k];
-  if (!Object.keys(patch).length) return false;
+  if (!Object.keys(patch).length) return saving.then(() => false);
   Object.assign(shown, patch);
-  await saveSettings(patch);
+  saving = saveSettings(patch);
+  await saving;
   return true;
 }
 // 别的地方（播放器菜单、工具栏小窗、另一个设置页）改了设置：把变了的项同步到表单上
@@ -216,10 +218,14 @@ function testButton(btn, out, yt) {
 testButton('testApi', 'testResult', false);
 testButton('ytTestApi', 'ytTestResult', true);
 
-$('testVoice').onclick = async () => {
-  await savePatch();
+async function preview() {
+  await savePatch(); // 先存好新设置再读，后台按存好的音色发音
   send('speak', { text: 'Hello! This is how I sound.' });
-};
+}
+$('testVoice').onclick = preview;
+// 换音色时直接用新音色读一句，不用再点“试听”
+$('kokoroVoice').addEventListener('change', preview);
+$('voiceName').addEventListener('change', preview);
 
 $('openReview').onclick = () => send('openPage', { page: 'review' });
 
