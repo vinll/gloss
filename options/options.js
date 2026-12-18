@@ -141,6 +141,7 @@ async function init() {
   syncYtPreset();
   showYtAi();
   showWhisper();
+  showFileAccess();
   showColor();
   showEngine();
   await Promise.all([loadVoices(s.voiceName), loadKokoroVoices(s.kokoroVoice)]);
@@ -168,6 +169,14 @@ function presetSync(preset, base, model) {
 const syncPreset = presetSync('preset', 'apiBase', 'model');
 const syncYtPreset = presetSync('ytPreset', 'ytApiBase', 'ytModel');
 const showYtAi = () => ($('ytCustom').hidden = $('ytAi').value !== 'custom');
+// 本地 PDF 要用户在扩展详情页手动打开“允许访问文件网址”，插件自己开不了，这里提示一下有没有开
+async function showFileAccess() {
+  const el = $('fileAccessStatus');
+  const ok = await chrome.extension.isAllowedFileSchemeAccess();
+  el.className = ok ? 'status ok' : 'status err';
+  el.textContent = ok ? ' 本地文件：已允许' : ' 本地文件：还没允许';
+}
+
 async function showWhisper() {
   const el = $('whisperStatus');
   const res = await send('whisperHealth');

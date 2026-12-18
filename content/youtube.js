@@ -49,9 +49,12 @@
     const events = JSON.parse(json).events || [];
     const raw = [];
     const words = [];
-    const evs = events.filter((ev) => ev.segs && ev.segs.map((s) => s.utf8).join('').trim());
+    // 字幕里的 >> 是“换人说话”的记号，不是话：不当词、不进句子（不然 AI 断句会把它单独断成一句，翻译也照抄成“>>”）
+    const SPK = /(^|\s)>{2,}(?=\s|$)/g;
+    const clean = (t) => t.replace(SPK, ' ').replace(/\s+/g, ' ').trim();
+    const evs = events.filter((ev) => ev.segs && clean(ev.segs.map((s) => s.utf8).join('')));
     evs.forEach((ev, i) => {
-      const text = ev.segs.map((s) => s.utf8).join('').replace(/\s+/g, ' ').trim();
+      const text = clean(ev.segs.map((s) => s.utf8).join(''));
       const s = ev.tStartMs || 0;
       raw.push({ s, e: s + (ev.dDurationMs || 2000), text });
       if (kind !== 'asr') return;
@@ -62,12 +65,14 @@
       ev.segs.forEach((seg, j) => {
         const a = s + (seg.tOffsetMs || 0);
         const b = Math.max(a, j + 1 < ev.segs.length ? s + (ev.segs[j + 1].tOffsetMs || 0) : end);
-        const ws = seg.utf8.split(/\s+/).filter(Boolean);
+        const ws = seg.utf8.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)); // 只有符号的（>>、-、♪）不算词
         ws.forEach((w, k) => words.push({ w, t: Math.round(a + ((b - a) * k) / ws.length) }));
       });
     });
     return { raw, words };
   }
+
+  const HAS_WORD = /[\p{L}\p{N}]/u; // 至少有一个字母或数字才算一句话
 
   // 作者上传的字幕：按标点把行拼成整句
   function manualSentences(raw) {
@@ -90,7 +95,7 @@
       if (/[.!?…:]["'”’)\]]*$/.test(text) || cur.parts.join(' ').split(' ').length > 45) flush();
     }
     flush();
-    return out.flatMap(splitLong);
+    return out.flatMap(splitLong).filter((x) => HAS_WORD.test(x.en));
   }
 
   // 太长的句子在中间附近的逗号处切开，时间按字数分
@@ -159,6 +164,7 @@
     const matched = m.filter((x) => x >= 0).length;
 
     const addSent = (a, b, en, fix) => {
+      if (!HAS_WORD.test(en)) return; // AI 单独断出来的“>>”“-”这类：不是话，不当一句
       const s = chunk[Math.min(a, chunk.length - 1)].t;
       const lastT = chunk[Math.max(a, b - 1)]?.t ?? s;
       const nextT = start + b < N ? st.words[start + b].t : lastT + 2500;
@@ -732,6 +738,7 @@
     }
     st.sents = st.sents.filter((x) => x.s < from - 50 || x.s >= end);
     kept.forEach((x) => {
+      if (!HAS_WORD.test(x.en)) return;
       const next = sents[sents.indexOf(x) + 1];
       st.sents.push({ s: x.s, e: Math.max(x.s + 800, Math.min(next ? next.s : Infinity, x.end + 1200)), en: x.en, src: 'w' });
     });
@@ -792,9 +799,9 @@
   // ================= 按视频保存处理结果 =================
   let saveTimer;
   function cacheKey(st) {
-    // :2 = 保留口头语和重复词之后的版本（旧版本删过这些，不再用）；:6 = 没标点的长句交回 AI、整行自动字幕按字数分时间；:5 = 换成 Parakeet 听写；Whisper 的 :4 = 分段起止都落在停顿处之后的版本（:3 修好了跨段断词）
-    if (st.kind === 'asr' && st.wState === 'ok') return `${st.id}:asr:whisper:6`;
-    return `${st.id}:${st.kind}${st.kind === 'asr' ? `:${settings.ytFixAsr ? 'fix' : 'raw'}` : ''}:2`;
+    // :3 = 去掉 >> 等只有符号的词（词的下标变了，旧的对不上）；:2 = 保留口头语和重复词之后的版本（旧版本删过这些，不再用）；听写的 :7 = 同上去掉 >>；:6 = 没标点的长句交回 AI、整行自动字幕按字数分时间；:5 = 换成 Parakeet 听写；Whisper 的 :4 = 分段起止都落在停顿处之后的版本（:3 修好了跨段断词）
+    if (st.kind === 'asr' && st.wState === 'ok') return `${st.id}:asr:whisper:7`;
+    return `${st.id}:${st.kind}${st.kind === 'asr' ? `:${settings.ytFixAsr ? 'fix' : 'raw'}` : ''}:3`;
   }
   function scheduleSave() {
     clearTimeout(saveTimer);

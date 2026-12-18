@@ -13,7 +13,8 @@
     "storage",
     "unlimitedStorage",
     "tts",
-    "offscreen"
+    "offscreen",
+    "clipboardRead"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -29,6 +30,15 @@
       "32": "icons/icon32.png"
     },
     "default_popup": "popup/popup.html"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+L",
+        "mac": "Alt+Shift+L"
+      },
+      "description": "快捷查词：打开 Gloss 小窗，自动查刚复制的英文"
+    }
   },
   "options_page": "options/options.html",
   "content_scripts": [

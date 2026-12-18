@@ -1,7 +1,7 @@
-import { getSettings, aiReady, rankVoices, ytAiSettings } from './lib/settings.js';
-import { loadDict, lookup, formsOf, shortGloss } from './lib/dict.js';
+import { getSettings, aiReady, rankVoices, ytAiSettings, isLocalBase } from './lib/settings.js';
+import { loadDict, lookup, formsOf, shortGloss, baseCandidates, hasEntry } from './lib/dict.js';
 import { streamChat, chat, prompts, parseJSONObject, formatGloss } from './lib/ai.js';
-import { getVocab, addWord, removeWord, reviewWord, setContextGloss } from './lib/vocab.js';
+import { getVocab, addWord, removeWord, reviewWord, setContextGloss, updateWords, removeWords, removeContext, putWords } from './lib/vocab.js';
 
 loadDict(); // 预热，第一次查词不用等
 
@@ -107,9 +107,17 @@ async function highlightTerms() {
   const terms = {};
   const glosses = {};
   for (const item of Object.values(vocab)) {
-    if (item.mastered) continue;
+    // 单个字母（w、l 这类缩写）不高亮：中文里的 25w、3k 会被认成它
+    if (item.mastered || item.word.length < 2) continue;
     terms[item.word] = item.word;
-    for (const f of await formsOf(item.word)) if (!Object.hasOwn(terms, f)) terms[f] = item.word;
+    for (const f of await formsOf(item.word)) if (f.length > 1 && !Object.hasOwn(terms, f)) terms[f] = item.word;
+    // 词形表里没有的变化（voluminously → voluminous 这类按词尾猜出原形存进来的）：
+    // 从记下的原句里找回当时查的那个词形，也拿来高亮
+    for (const c of item.contexts || []) {
+      for (const t of String(c.sentence || '').toLowerCase().replace(/[’‘]/g, "'").match(/[a-z]+(?:'[a-z]+)?/g) || []) {
+        if (t !== item.word && !Object.hasOwn(terms, t) && !hasEntry(t) && baseCandidates(t).includes(item.word)) terms[t] = item.word;
+      }
+    }
     glosses[item.word] = shortGloss(item.meaning) || item.contexts[0]?.gloss || '';
   }
   return { terms, glosses };
@@ -281,6 +289,12 @@ const handlers = {
   reviewWord: ({ word, grade }) => reviewWord(word, grade),
   setContextGloss: ({ word, sentence, gloss }) => setContextGloss(word, sentence, gloss),
   getVocab: () => getVocab(),
+  dictEntry: ({ word }) => lookup(word), // 只查离线词典，不记查询次数（生词本手动添加用）
+  // 生词本管理：批量标记、批量删除（可撤销）、删单个原句、导入备份
+  updateWords: ({ words, action, data }) => updateWords(Array.isArray(words) ? words : [], action, data),
+  removeWords: ({ words }) => removeWords(Array.isArray(words) ? words : []),
+  removeContext: ({ word, sentence }) => removeContext(word, sentence),
+  putWords: ({ items, mode }) => putWords(items, mode === 'restore' ? 'restore' : 'merge'),
   highlightTerms: () => highlightTerms(),
   batchGloss: ({ items }) => batchGloss(items),
   async testApi({ yt } = {}) {
@@ -304,6 +318,12 @@ const handlers = {
   ytCacheGet: ({ key }) => ytCacheGet(key),
   ytCacheSet: ({ key, data }) => ytCacheSet(key, data),
   getVoices: () => new Promise((r) => chrome.tts.getVoices(r)),
+  // PDF 阅读页里点“Chrome 阅读器”：这个地址接下来一分钟内不再自动换成 Gloss 阅读页
+  async pdfBypass({ url }) {
+    const { pdfBypass = {} } = await chrome.storage.session.get('pdfBypass');
+    pdfBypass[String(url)] = Date.now() + 60000;
+    await chrome.storage.session.set({ pdfBypass });
+  },
   openPage: ({ page }) => {
     if (page === 'options') return chrome.runtime.openOptionsPage();
     if (page === 'review') return chrome.tabs.create({ url: chrome.runtime.getURL('review/review.html') });
@@ -312,8 +332,8 @@ const handlers = {
 };
 
 // 网页里的脚本（content script，sender.tab 有值）用不到、也不该拿到的：
-// 整本生词本、查询次数、复习打分、测试接口、语音列表——这些只给插件自己的页面（设置页、生词本、工具栏小窗）
-const EXTENSION_ONLY = new Set(['getVocab', 'getLookups', 'reviewWord', 'testApi', 'getVoices', 'kokoroHealth']);
+// 整本生词本、查询次数、复习打分、生词本管理（批量改、删、导入）、测试接口、语音列表——这些只给插件自己的页面（设置页、生词本、工具栏小窗）
+const EXTENSION_ONLY = new Set(['getVocab', 'getLookups', 'reviewWord', 'testApi', 'getVoices', 'kokoroHealth', 'updateWords', 'removeWords', 'removeContext', 'putWords', 'dictEntry', 'pdfBypass']);
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.target === 'offscreen') return false;
@@ -337,6 +357,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true;
 });
 
+// ---------- 本机 Ollama 预加载 ----------
+// 新版 Ollama（MLX 引擎）第一次加载模型要 10 秒左右，而加载是跟着请求走的：卡片一关、请求一取消，加载也跟着取消，
+// 下次查词又得从头加载。所以查词时另发一个不跟卡片走的预加载请求（Ollama 的 /api/generate 只带模型名就是加载模型），
+// 模型一定能加载完。不传 keep_alive，沿用 Ollama 自己的设置（OLLAMA_KEEP_ALIVE）。
+const warmedAt = new Map();
+function warmModel(s) {
+  if (!s.model || !isLocalBase(s.apiBase)) return;
+  const now = Date.now();
+  if (warmedAt.get(s.model) > now - 60000) return; // 一分钟内发过就不再发
+  warmedAt.set(s.model, now);
+  const root = s.apiBase.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+  fetch(`${root}/api/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: s.model }),
+    signal: AbortSignal.timeout(180000),
+  }).catch(() => warmedAt.delete(s.model));
+}
+
 // ---------- AI 流式输出：单词语境义 / 句子翻译 / 长难句拆解 ----------
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== 'ai') return;
@@ -359,7 +398,8 @@ chrome.runtime.onConnect.addListener((port) => {
       post({ type: 'done', text: cache.get(key) });
       return;
     }
-    const messages = isWord ? prompts.word(msg.word, msg.sentence) : isAnalyze ? prompts.analyze(msg.text) : prompts.sentence(msg.text);
+    warmModel(settings);
+    const messages = isWord ? (/\s/.test(msg.word.trim()) ? prompts.phrase : prompts.word)(msg.word, msg.sentence) : isAnalyze ? prompts.analyze(msg.text) : prompts.sentence(msg.text);
     const maxTokens = isWord ? 160 : isAnalyze ? 1500 : Math.min(2000, msg.text.length * 2 + 100);
     let full = '';
     try {
@@ -373,6 +413,22 @@ chrome.runtime.onConnect.addListener((port) => {
       if (!ctrl.signal.aborted) post({ type: 'error', message: e.message });
     }
   });
+});
+
+// ---------- PDF：自动换成 Gloss 的 PDF 阅读页 ----------
+// Chrome 自带的 PDF 阅读器不让插件碰里面的文字，地址以 .pdf 结尾的网页和本地文件改用 pdf/web/viewer.html（PDF.js）打开。
+// 本地文件要用户在扩展详情页打开“允许访问文件网址”；没开就不换（换了也读不到），还是用 Chrome 自带的。
+// 不是 .pdf 结尾的 PDF（有的网站用 /download?id=… 这种地址）认不出来，照旧用 Chrome 自带的
+const PDF_URL = /^(https?|file):\/\/[^?#]*\.pdf([?#].*)?$/i;
+const VIEWER = chrome.runtime.getURL('pdf/web/viewer.html');
+chrome.tabs.onUpdated.addListener(async (tabId, info) => {
+  const url = info.url;
+  if (!url || !PDF_URL.test(url)) return;
+  if (!(await getSettings()).pdfViewer) return;
+  const { pdfBypass = {} } = await chrome.storage.session.get('pdfBypass');
+  if (pdfBypass[url] > Date.now()) return;
+  if (url.startsWith('file:') && !(await chrome.extension.isAllowedFileSchemeAccess())) return;
+  chrome.tabs.update(tabId, { url: `${VIEWER}?src=${encodeURIComponent(url)}` }).catch(() => {});
 });
 
 // 工具栏图标不显示数字角标；清掉旧版本留下的角标

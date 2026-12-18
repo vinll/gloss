@@ -37,8 +37,12 @@
       <input type="checkbox" class="switch" id="autoAddWord">
     </div>
     <div class="field">
-      <div class="field-label"><label for="autoAnalyze">长句自动拆解</label><div class="hint">翻译完 12 个词以上的单句，接着讲主干、意群和难点；关掉后在卡片里点“拆解句子”</div></div>
+      <div class="field-label"><label for="autoAnalyze">长句自动拆解</label><div class="hint">翻译完 6 个词以上的单句，接着讲主干、意群和难点；关掉后在卡片里点“拆解句子”。更短的短语只翻译，不拆解</div></div>
       <input type="checkbox" class="switch" id="autoAnalyze">
+    </div>
+    <div class="field">
+      <div class="field-label"><label for="pdfViewer">在 Gloss 里打开 PDF</label><div class="hint">Chrome 自带的 PDF 阅读器不让插件取词。打开后，网上和本地的 PDF（地址以 .pdf 结尾）会自动用 Gloss 的阅读页打开，可以划词查词、翻译。本地文件还要在 <code>chrome://extensions</code> 的 Gloss 详情里打开“允许访问文件网址”。<span id="fileAccessStatus"></span></div></div>
+      <input type="checkbox" class="switch" id="pdfViewer">
     </div>
     <div class="field stack">
       <div class="field-label"><label for="excludedSites">不启用的网站</label><div class="hint">每行一个域名，这些网站上不弹卡片、不高亮</div></div>

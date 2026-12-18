@@ -65,13 +65,25 @@
     return text.slice(s, Math.min(text.length, e + 1)).replace(/\s+/g, ' ').trim();
   }
 
+  // 块里的文字，<br> 当作空格：PDF 阅读页的文字层、网页里的换行都用 <br>，直接取 textContent 会把上一行末尾和下一行开头的词粘在一起
+  function textWithBreaks(node) {
+    let text = '';
+    const w = document.createTreeWalker(node, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) {
+      if (n.nodeType === 3) text += n.data;
+      else if (n.tagName === 'BR') text += ' ';
+    }
+    return text;
+  }
+
   function sentenceOfRange(range) {
     const block = blockOf(range.startContainer);
     if (!block.contains(range.startContainer)) return '';
     const pre = document.createRange();
     pre.selectNodeContents(block);
     pre.setEnd(range.startContainer, range.startOffset);
-    return cutSentence(block.textContent, pre.toString().length, range.toString().length);
+    const pos = textWithBreaks(pre.cloneContents()).length;
+    return cutSentence(textWithBreaks(block), pos, range.toString().length);
   }
 
   function sentenceOfElement(el) {
@@ -460,7 +472,7 @@
     };
     if (!state.headword) star.style.display = 'none';
     // 已在生词本里的词：在新句子里再查时，把这个句子也记下来（同一句不会重复记）
-    else if (state.inVocab ? !!sentence : settings.autoAddWord && single && r?.found) add();
+    else if (state.inVocab ? !!sentence : settings.autoAddWord && single && r?.found && state.headword.length > 1) add(); // 单个字母不自动收
   }
 
   // ---------- 句子 ----------
@@ -479,7 +491,10 @@
 
     const words = text.split(' ').length;
     const oneSentence = (text.match(/[.!?;](?=\s+["“‘(]?[A-Z])/g) || []).length === 0;
-    const autoGo = settings.autoAnalyze && words >= 12 && oneSentence;
+    // 拆解是给句子用的：spinning out of control 这类短语没有主谓，模型多半回一段“无法拆解”，格式也乱，干脆不给拆解按钮
+    const canAnalyze = words >= 6;
+    // 6 个词以上的单句翻译完自动拆解；一次选了好几句的，给按钮让用户自己点
+    const autoGo = settings.autoAnalyze && canAnalyze && oneSentence;
 
     function analyze() {
       tools.hidden = true;
@@ -506,7 +521,7 @@
     const afterTranslation = () => {
       if (my !== seq) return;
       if (autoGo) analyze();
-      else {
+      else if (canAnalyze) {
         tools.hidden = false;
         place(true);
       }
@@ -538,7 +553,7 @@
   function parseAnalysis(text, done) {
     const lines = text.split('\n');
     if (!done) lines.pop();
-    const a = { struct: '', main: null, chunks: [], notes: [] };
+    const a = { struct: '', main: null, chunks: [], notes: [], raw: text };
     for (const raw of lines) {
       const line = raw.trim().replace(/^[-*•\d.、\s]+(?=[^\s|])/, '').replace(/\*\*/g, '');
       const p = line.split(/\s*[|｜]\s*/);
@@ -636,7 +651,11 @@
       kids.push(h('ul', { class: 'notes' }, ...a.notes.map((n) => h('li', {}, n))));
     }
     if (!done) kids.push(kids.length > 1 ? h('div', { class: 'typing' }, h('i'), h('i'), h('i')) : skeleton());
-    else if (kids.length === 1) kids.push(h('div', { class: 'err' }, '这次没拆出来，换个模型或再选一次试试'));
+    else if (kids.length === 1) {
+      // 模型没按格式写（比如回了一段讲解）：有内容就照原样显示，总比只报错有用
+      const plain = (a.raw || '').replace(/\*\*|^#+\s*/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+      kids.push(plain ? h('div', { class: 'struct', style: 'white-space: pre-wrap' }, plain) : h('div', { class: 'err' }, '这次没拆出来，换个模型或再选一次试试'));
+    }
     wrap.replaceChildren(...kids);
   }
 
@@ -649,7 +668,9 @@
     const el = node?.nodeType === 1 ? node : node?.parentElement;
     if (!el) return false;
     if (el.isContentEditable || el.closest(CODE_SEL)) return true;
-    // 网页把代码、编号放在等宽字体里（GitHub 的代码视图、订单详情等）
+    // 网页把代码、编号放在等宽字体里（GitHub 的代码视图、订单详情等）。
+    // PDF 阅读页不看字体：文字层用的是 PDF 里的字体（打字机字体排的正文、论文都很常见），不代表是代码
+    if (window.__glossPdf) return false;
     return /mono|courier|consolas|menlo|monaco/i.test(getComputedStyle(el).fontFamily);
   }
   // 正常的英文单词：只有字母、撇号、连字符，前后可以带标点；U.S. 这种缩写也算
@@ -709,7 +730,10 @@
 
     const range = sel.getRangeAt(0);
     const rect = rectOf(range);
-    const word = raw.replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, '');
+    // 数字和字母连在一起的单个记号（25w、4K、mp3、2nd）是数量、型号，不当单词查
+    if (!raw.includes(' ') && /\d/.test(raw)) return;
+    // 短语开头的冠词去掉（a biting satire → biting satire），记进生词本也更干净；去掉后只剩一个词的不去（the end）
+    const word = raw.replace(/^[^A-Za-z]+|[^A-Za-z]+$/g, '').replace(/^(?:a|an|the) (?=\S+ \S)/i, '');
     if (WORD_RE.test(word) && word.length <= 40) showWord(word, sentenceOfRange(range), rect);
     else showSentence(raw, rect);
   }
@@ -875,7 +899,8 @@
   }
 
   async function refreshHighlights(force = false) {
-    const active = settings.highlightEnabled && !excluded;
+    // PDF 阅读页（pdf/web/viewer.html）不高亮：文字层是透明的、按字宽拉伸过，插进高亮和释义会错位
+    const active = settings.highlightEnabled && !excluded && !window.__glossPdf;
     if (/^#[0-9a-f]{6}$/i.test(settings.highlightColor || '')) document.documentElement.style.setProperty('--ell-hl', settings.highlightColor);
     document.documentElement.classList.toggle('ell-gloss-on', active && settings.highlightGloss !== 'none');
     if (!active) {
@@ -938,7 +963,7 @@
 
   function buildRegex(terms) {
     const keys = terms.sort((a, b) => b.length - a.length).map(escapeRe);
-    return keys.length ? new RegExp(`(?<![A-Za-z])(?:${keys.join('|')})(?![A-Za-z])`, 'gi') : null;
+    return keys.length ? new RegExp(`(?<![A-Za-z0-9])(?:${keys.join('|')})(?![A-Za-z0-9])`, 'gi') : null;
   }
 
   // ---------- 句中 AI 释义（只处理出现在屏幕上的生词） ----------

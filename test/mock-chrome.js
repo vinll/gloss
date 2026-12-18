@@ -16,7 +16,13 @@
     b.disconnect = () => a.d.forEach((f) => f());
     return [a, b];
   }
+  // ?clip=… 模拟剪贴板里的内容（快捷查词读剪贴板）
+  const clip = new URLSearchParams(location.search).get('clip');
+  if (clip != null) navigator.clipboard.readText = async () => clip;
+  const tabListeners = []; // 测试里可以手动触发：__fireTabUpdated(tabId, url)
+  window.__fireTabUpdated = (id, url) => tabListeners.forEach((f) => f(id, { url }, { id, url }));
   window.chrome = {
+    commands: { async getAll() { return [{ name: '_execute_action', shortcut: '⌥⇧L' }]; } },
     runtime: {
       id: 'test', lastError: null,
       getURL: (p) => new URL('../' + p, location.href).href,
@@ -48,12 +54,15 @@
           localStorage.setItem('mockStore', JSON.stringify(store));
         },
       },
+      // 会话存储：只在内存里（和真的一样，关浏览器就没了）
+      session: (() => { const mem = {}; return { async get(k) { return { [k]: structuredClone(mem[k]) }; }, async set(obj) { Object.assign(mem, structuredClone(obj)); } }; })(),
       onChanged: ev(changeListeners),
     },
     tts: { speak: (t, o) => __log.push(['speak', t, o]), stop() {}, getVoices: (cb) => cb([{ voiceName: 'Samantha', lang: 'en-US', remote: false }]) },
     alarms: { create() {}, onAlarm: ev([]) },
     action: { setBadgeText: (o) => __log.push(['badge', o.text]), setBadgeBackgroundColor() {} },
-    tabs: { create: (o) => __log.push(['tab', o.url]) },
+    tabs: { create: (o) => __log.push(['tab', o.url]), update: async (id, o) => __log.push(['tabUpdate', id, o.url]), onUpdated: ev(tabListeners) },
+    extension: { isAllowedFileSchemeAccess: async () => !!window.__fileAccess },
     offscreen: {
       _created: false,
       async createDocument({ url }) {

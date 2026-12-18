@@ -2,3 +2,8 @@
 *.log
 *.part
 __pycache__/
+
+# 本地测试素材（视频字幕、录音），不进 git
+test/fixtures/
+# Claude Code 的本地启动配置
+.claude/

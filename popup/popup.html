@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <link rel="stylesheet" href="../ui/base.css">
   <style>
-    body { width: 288px; background: var(--card); }
+    body { width: 340px; background: var(--card); }
     .wrap { padding: 16px; }
     .top { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
     .top img { width: 34px; height: 34px; margin: -3px -2px -3px -3px; }
@@ -21,6 +21,37 @@
     .btns button { padding: 8px 14px; }
     .toggles { margin-top: 12px; border-top: 1px solid var(--line2); }
     .toggles label { display: flex; align-items: center; justify-content: space-between; padding: 10px 0 0; font-size: 13px; cursor: pointer; }
+    /* 快捷查词 */
+    .q { display: flex; gap: 6px; margin-bottom: 12px; }
+    .q input { flex: 1; min-width: 0; }
+    .q kbd { align-self: center; white-space: nowrap; }
+    .res { margin: -2px 0 14px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; }
+    .res[hidden] { display: none; }
+    .rh { display: flex; align-items: center; gap: 4px; }
+    .rh .wt { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+    .rh .w { font: 600 22px/1.25 var(--serif); overflow-wrap: anywhere; }
+    .rh .ph { color: var(--text2); font-size: 12.5px; white-space: nowrap; }
+    .rh button { width: 28px; height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; border: none; background: none; color: var(--muted); border-radius: 7px; }
+    .rh button:hover { background: var(--line2); color: var(--text); }
+    .rh .star svg { fill: none; }
+    .rh .star.on { color: var(--amber); }
+    .rh .star.on svg { fill: currentColor; }
+    .cnt { display: inline-block; margin-top: 2px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; line-height: 19px; color: var(--muted); background: var(--line2); }
+    .cnt.many { color: var(--amber); }
+    .base { margin-top: 6px; font-size: 12.5px; color: var(--text2); }
+    .defs { margin-top: 8px; display: grid; gap: 4px; }
+    .def { display: flex; gap: 8px; align-items: baseline; font-size: 13px; line-height: 1.55; }
+    .pos { flex: none; min-width: 24px; text-align: center; font: 500 11px/18px ui-monospace, "SF Mono", Menlo, monospace; color: var(--text2); background: var(--line2); border-radius: 5px; padding: 0 5px; }
+    .rnote { font-size: 12.5px; color: var(--muted); }
+    .ai { margin-top: 10px; padding: 9px 11px 10px; background: var(--accent-bg); border-radius: 10px; }
+    .ai .label { font-size: 11px; font-weight: 600; letter-spacing: .08em; color: var(--accent); margin-bottom: 2px; }
+    .gloss { font-size: 15px; font-weight: 600; color: var(--accent); display: flex; align-items: baseline; gap: 7px; }
+    .ai p { margin: 2px 0 0; font-size: 12.5px; color: var(--text2); }
+    .tr { font-size: 14px; line-height: 1.65; }
+    .src { font: italic 13px/1.55 var(--serif); color: var(--text2); margin-bottom: 8px; max-height: 6.2em; overflow: auto; }
+    .err { color: var(--bad); font-size: 12.5px; }
+    .sk i { display: block; height: 10px; margin: 6px 0; border-radius: 5px; background: var(--line2); }
+    .sk i:nth-child(2) { width: 80%; } .sk i:nth-child(3) { width: 55%; }
     .tip { margin-top: 12px; font-size: 12px; color: var(--warn); background: var(--line2); border-radius: 8px; padding: 8px 10px; }
   </style>
 </head>
@@ -34,6 +65,11 @@
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
     </button>
   </div>
+  <form class="q" id="qForm">
+    <input type="text" id="q" placeholder="查单词，或粘贴一句话翻译" autocomplete="off" spellcheck="false">
+    <kbd id="hotkey" title="在任何网页按这个快捷键打开这个小窗；复制的英文会自动查">⌥⇧L</kbd>
+  </form>
+  <div class="res" id="res" hidden></div>
   <div class="stats">
     <div class="stat due"><b id="due">0</b><span>待复习</span></div>
     <div class="stat"><b id="total">0</b><span>生词</span></div>

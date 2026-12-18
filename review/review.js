@@ -64,7 +64,7 @@ function meaningLines(translation) {
 }
 
 // 一个原句：句子（生词标出来）+ 句中意思、日期、来源
-function contextBlock(word, c) {
+function contextBlock(word, c, onRemove) {
   const meta = [];
   if (c.gloss) {
     const m = c.gloss.match(/^([a-z]+\.)\s*(.+)$/i);
@@ -73,6 +73,7 @@ function contextBlock(word, c) {
   if (c.time) meta.push(h('span', {}, fmtDate(c.time)));
   if (c.url) meta.push(h('a', { href: c.url, target: '_blank', rel: 'noopener', title: c.url }, c.title || new URL(c.url).hostname));
   return h('div', { class: 'ctx-item' },
+    onRemove ? h('button', { class: 'ctx-del', title: '删掉这个原句', 'aria-label': '删掉这个原句', onclick: onRemove }, '×') : null,
     h('div', { class: 'sent' }, markSentence(c.sentence, word)),
     meta.length ? h('div', { class: 'ctx-meta' }, meta.flatMap((m, i) => (i ? [h('span', { class: 'dot' }, '·'), m] : [m]))) : null);
 }
@@ -81,10 +82,14 @@ const SHOW_CONTEXTS = 2;
 function contextList(v) {
   const list = (v.contexts || []).filter((c) => c.sentence);
   if (!list.length) return null;
-  const wrap = h('div', { class: 'ctxs' }, list.slice(0, SHOW_CONTEXTS).map((c) => contextBlock(v.word, c)));
+  const block = (c) => contextBlock(v.word, c, async () => {
+    await send('removeContext', { word: v.word, sentence: c.sentence });
+    await reload();
+  });
+  const wrap = h('div', { class: 'ctxs' }, list.slice(0, SHOW_CONTEXTS).map(block));
   if (list.length > SHOW_CONTEXTS) {
     const more = h('button', { class: 'more' }, `还有 ${list.length - SHOW_CONTEXTS} 个句子`);
-    more.onclick = () => more.replaceWith(...list.slice(SHOW_CONTEXTS).map((c) => contextBlock(v.word, c)));
+    more.onclick = () => more.replaceWith(...list.slice(SHOW_CONTEXTS).map(block));
     wrap.append(more);
   }
   return wrap;
@@ -171,7 +176,7 @@ async function doGrade(g) {
 }
 
 document.addEventListener('keydown', (e) => {
-  if ($('reviewView').hidden || !current || e.target.tagName === 'INPUT') return;
+  if ($('reviewView').hidden || !current || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
   if (e.code === 'Space') {
     e.preventDefault();
     if (!revealed) current.reveal();
@@ -181,47 +186,226 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- 列表 ----------
+let selecting = false; // 批量管理模式：每个词前面有勾选框
+const selected = new Set();
+let shown = []; // 当前列表里显示的词（筛选、搜索之后），“全选”用
+let editing = null; // 正在编辑释义的词
+
+const SORTS = {
+  new: (a, b) => b.addedAt - a.addedAt,
+  old: (a, b) => a.addedAt - b.addedAt,
+  az: (a, b) => a.word.localeCompare(b.word),
+  looks: (a, b) => looked(b.word) - looked(a.word) || b.addedAt - a.addedAt,
+  // 学习中的按下次复习时间，已掌握的排最后
+  due: (a, b) => (a.mastered - b.mastered) || (a.due ?? Infinity) - (b.due ?? Infinity),
+};
+
+function matches(v, q) {
+  if (!q) return true;
+  return v.word.includes(q) || (v.meaning || '').toLowerCase().includes(q) || (v.note || '').toLowerCase().includes(q) ||
+    (v.contexts || []).some((c) => (c.sentence || '').toLowerCase().includes(q) || (c.gloss || '').includes(q));
+}
+
+function renderStats() {
+  const now = Date.now();
+  const all = Object.values(vocab);
+  const mastered = all.filter((v) => v.mastered).length;
+  const due = all.filter((v) => isDue(v, now)).length;
+  $('stats').textContent = all.length
+    ? `共 ${all.length} 个 · 学习中 ${all.length - mastered} · 已掌握 ${mastered} · 现在要复习 ${due}`
+    : '';
+}
+
 function renderList() {
+  renderStats();
   const q = $('search').value.trim().toLowerCase();
   const f = $('filter').value;
   const now = Date.now();
-  const items = Object.values(vocab)
-    .filter((v) => !q || v.word.includes(q) || (v.meaning || '').includes(q) ||
-      (v.contexts || []).some((c) => (c.sentence || '').toLowerCase().includes(q) || (c.gloss || '').includes(q)))
+  shown = Object.values(vocab)
+    .filter((v) => matches(v, q))
     .filter((v) => f === 'all' || (f === 'due' && isDue(v, now)) || (f === 'mastered' && v.mastered) || (f === 'learning' && !v.mastered))
-    .sort((a, b) => b.addedAt - a.addedAt);
-  if (!items.length) return $('list').replaceChildren(h('div', { class: 'card empty' }, '没有符合条件的词'));
-  $('list').replaceChildren(h('div', { class: 'card' }, items.map((v) => {
-    const next = v.mastered ? '已掌握' : v.due <= now ? '待复习' : `${formatInterval(v.due - now)}后复习`;
-    return h('div', { class: 'item' },
-      h('div', { class: 'main' },
-        h('div', { class: 'w' }, h('span', { class: 'word' }, v.word),
-          v.phonetic ? h('span', { class: 'ph' }, `/${v.phonetic}/`) : null,
-          iconButton(SPEAKER_ICON, '发音', () => speak(v.word))),
-        h('div', { class: 'm' }, meaningLines((v.meaning || '').split('\n').slice(0, 3).join('\n'))),
-        contextList(v)),
-      h('div', { class: 'meta' },
-        stageDots(v),
-        h('div', { class: next === '待复习' ? 'due' : '' }, next),
-        h('div', { class: 'added' }, `${fmtDate(v.addedAt)}加入`),
-        looked(v.word) ? h('div', { class: looked(v.word) >= 3 ? 'looks many' : 'looks', title: '在网页或字幕里弹出这个词的次数' }, `查过 ${looked(v.word)} 次`) : null,
-        h('button', { class: 'del', onclick: async () => { if (confirm(`从生词本删除 “${v.word}”？`)) { await send('removeWord', { word: v.word }); await reload(); } } }, '删除')));
-  })));
+    .sort(SORTS[$('sort').value] || SORTS.new);
+  for (const w of [...selected]) if (!Object.hasOwn(vocab, w)) selected.delete(w);
+  renderBulkBar();
+  if (!shown.length) return $('list').replaceChildren(h('div', { class: 'card empty' }, Object.keys(vocab).length ? '没有符合条件的词' : '生词本还是空的：在网页上划词查单词会自动加入，也可以在上面手动添加'));
+  $('list').replaceChildren(h('div', { class: `card${selecting ? ' selecting' : ''}` }, shown.map((v) => itemRow(v, now))));
 }
+
+function itemRow(v, now) {
+  const next = v.mastered ? '已掌握' : v.due <= now ? '待复习' : `${formatInterval(v.due - now)}后复习`;
+  const check = selecting
+    ? h('input', { type: 'checkbox', class: 'pick', 'aria-label': `选择 ${v.word}`, onchange: (e) => {
+        e.target.checked ? selected.add(v.word) : selected.delete(v.word);
+        renderBulkBar();
+      } })
+    : null;
+  if (check) check.checked = selected.has(v.word);
+  const body = editing === v.word ? editor(v) : [
+    h('div', { class: 'm' }, meaningLines((v.meaning || '').split('\n').slice(0, 3).join('\n'))),
+    v.note ? h('div', { class: 'note' }, v.note) : null,
+    contextList(v),
+  ];
+  return h('div', { class: 'item', 'data-word': v.word },
+    check,
+    h('div', { class: 'main' },
+      h('div', { class: 'w' }, h('span', { class: 'word' }, v.word),
+        v.phonetic ? h('span', { class: 'ph' }, `/${v.phonetic}/`) : null,
+        iconButton(SPEAKER_ICON, '发音', () => speak(v.word))),
+      body),
+    h('div', { class: 'meta' },
+      stageDots(v),
+      h('div', { class: next === '待复习' ? 'due' : '' }, next),
+      h('div', { class: 'added' }, `${fmtDate(v.addedAt)}加入`),
+      looked(v.word) ? h('div', { class: looked(v.word) >= 3 ? 'looks many' : 'looks', title: '在网页或字幕里弹出这个词的次数' }, `查过 ${looked(v.word)} 次`) : null,
+      h('div', { class: 'acts' },
+        h('button', { onclick: () => { editing = v.word; renderList(); } }, '编辑'),
+        v.mastered
+          ? h('button', { title: '从第一轮重新开始复习', onclick: () => bulk('relearn', [v.word]) }, '重新学习')
+          : h('button', { title: '不再安排复习', onclick: () => bulk('master', [v.word]) }, '已掌握'),
+        h('button', { class: 'del', onclick: () => bulk('delete', [v.word]) }, '删除'))));
+}
+
+// 编辑释义和笔记
+function editor(v) {
+  const meaning = h('textarea', { rows: '3', placeholder: '释义（每行一个，例如 v. 放弃）' });
+  meaning.value = v.meaning || '';
+  const note = h('textarea', { rows: '2', placeholder: '笔记：搭配、例句、容易混的词……' });
+  note.value = v.note || '';
+  const save = async () => {
+    await send('updateWords', { words: [v.word], action: 'edit', data: { meaning: meaning.value, note: note.value } });
+    editing = null;
+    await reload();
+  };
+  const cancel = () => { editing = null; renderList(); };
+  const wrap = h('div', { class: 'editor' },
+    h('label', {}, '释义', meaning),
+    h('label', {}, '笔记', note),
+    h('div', { class: 'row' }, h('button', { class: 'primary', onclick: save }, '保存'), h('button', { onclick: cancel }, '取消'),
+      h('span', { class: 'muted' }, '⌘↩ 保存，Esc 取消')));
+  wrap.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') cancel();
+    else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) save();
+  });
+  setTimeout(() => meaning.focus());
+  return wrap;
+}
+
+function renderBulkBar() {
+  $('bulkBar').hidden = !selecting;
+  $('selectMode').classList.toggle('on', selecting);
+  $('selectMode').textContent = selecting ? '完成' : '批量管理';
+  const inView = shown.filter((v) => selected.has(v.word)).length;
+  $('selCount').textContent = selected.size ? `已选 ${selected.size} 个` : '勾选要处理的词';
+  $('selAll').checked = shown.length > 0 && inView === shown.length;
+  $('selAll').indeterminate = inView > 0 && inView < shown.length;
+  for (const b of $('bulkBar').querySelectorAll('button')) b.disabled = !selected.size;
+}
+
+// 标记、删除：一个词或一批词。删除不弹确认框，删完给“撤销”
+async function bulk(act, words) {
+  if (!words.length) return;
+  if (act === 'delete') {
+    const removed = (await send('removeWords', { words })) || [];
+    words.forEach((w) => selected.delete(w));
+    await reload();
+    toast(removed.length === 1 ? `已删除 “${removed[0].word}”` : `已删除 ${removed.length} 个词`, '撤销', async () => {
+      await send('putWords', { items: removed, mode: 'restore' });
+      await reload();
+      toast(`已恢复 ${removed.length} 个词`);
+    });
+    return;
+  }
+  const n = (await send('updateWords', { words, action: act })) || 0;
+  await reload();
+  toast(act === 'master' ? `已把 ${n} 个词标为已掌握，不再安排复习` : `${n} 个词从头开始学，已放进今日复习`);
+}
+
+let toastTimer;
+function toast(text, actionLabel, onAction) {
+  const el = $('toast');
+  el.replaceChildren(...[h('span', {}, text), actionLabel && h('button', { onclick: () => { el.hidden = true; onAction(); } }, actionLabel)].filter(Boolean));
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), actionLabel ? 8000 : 3000);
+}
+
+$('selectMode').onclick = () => {
+  selecting = !selecting;
+  if (!selecting) selected.clear();
+  renderList();
+};
+$('selAll').onchange = (e) => {
+  for (const v of shown) e.target.checked ? selected.add(v.word) : selected.delete(v.word);
+  renderList();
+};
+for (const b of $('bulkBar').querySelectorAll('button')) b.onclick = () => bulk(b.dataset.act, [...selected]);
+
+// 手动添加：先查离线词典填上音标和释义；词典里没有的照样加，加完打开编辑框自己写释义
+$('addForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const raw = $('addWord').value.trim();
+  if (!raw) return;
+  if (!/^[A-Za-z][A-Za-z' -]{0,60}$/.test(raw)) return toast('只能添加英文单词或短语');
+  const r = (await send('dictEntry', { word: raw })) || {};
+  const word = r.headword || raw.toLowerCase().replace(/\s+/g, ' ');
+  if (Object.hasOwn(vocab, word)) {
+    toast(`“${word}” 已经在生词本里`);
+  } else {
+    await send('addWord', { data: { word, phonetic: r.phonetic || r.basePhonetic || '', meaning: r.translation || r.baseTranslation || '' } });
+    if (!r.found) editing = word;
+    toast(r.found ? `已加入 “${word}”` : `离线词典里没有 “${word}”，已加入，写一下释义吧`);
+  }
+  $('addWord').value = '';
+  $('search').value = '';
+  $('filter').value = 'all';
+  $('sort').value = 'new';
+  await reload();
+  document.querySelector(`.item[data-word="${CSS.escape(word)}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+};
+
+function download(name, text, type) {
+  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type })), download: name });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+const today = () => new Date().toISOString().slice(0, 10).replace(/-/g, '');
 
 $('export').onclick = () => {
   // 每个原句占一行；没有原句的词也占一行
-  const rows = [['单词', '音标', '释义', '查询次数', '原句', '句中意思', '原句日期', '来源', '加入时间']];
+  const rows = [['单词', '音标', '释义', '笔记', '查询次数', '原句', '句中意思', '原句日期', '来源', '加入时间', '状态']];
   for (const v of Object.values(vocab)) {
     const ctxs = (v.contexts || []).filter((c) => c.sentence);
     for (const c of ctxs.length ? ctxs : [{}]) {
-      rows.push([v.word, v.phonetic, v.meaning, looked(v.word), c.sentence || '', c.gloss || '', c.time ? new Date(c.time).toLocaleString() : '',
-        c.url || '', new Date(v.addedAt).toLocaleString()]);
+      rows.push([v.word, v.phonetic, v.meaning, v.note || '', looked(v.word), c.sentence || '', c.gloss || '', c.time ? new Date(c.time).toLocaleString() : '',
+        c.url || '', new Date(v.addedAt).toLocaleString(), v.mastered ? '已掌握' : '学习中']);
     }
   }
-  const csv = '﻿' + rows.map((r) => r.map((x) => `"${String(x ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
-  const a = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv' })), download: '生词本.csv' });
-  a.click();
+  download(`生词本-${today()}.csv`, '﻿' + rows.map((r) => r.map((x) => `"${String(x ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'text/csv');
+};
+
+// 完整备份：所有词和复习进度，可以在别的电脑上导入
+$('backup').onclick = () => {
+  const data = { app: 'Gloss', type: 'vocab-backup', version: 1, exportedAt: new Date().toISOString(), vocab: Object.values(vocab) };
+  download(`Gloss-生词本备份-${today()}.json`, JSON.stringify(data, null, 1), 'application/json');
+  toast(`已备份 ${Object.keys(vocab).length} 个词`);
+};
+
+$('importBtn').onclick = () => $('importFile').click();
+$('importFile').onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  let items;
+  try {
+    const data = JSON.parse(await file.text());
+    items = Array.isArray(data) ? data : Array.isArray(data?.vocab) ? data.vocab : data && typeof data === 'object' ? Object.values(data) : null;
+  } catch {
+    items = null;
+  }
+  if (!items?.length) return toast('这个文件不是 Gloss 的生词本备份');
+  const r = await send('putWords', { items, mode: 'merge' });
+  await reload();
+  toast(r ? `导入完成：新加 ${r.added} 个词，${r.merged} 个已有的词补上了原句` : '导入失败');
 };
 
 // ---------- 页面 ----------
@@ -255,6 +439,7 @@ $('tabReview').onclick = () => switchTab(false);
 $('tabList').onclick = () => switchTab(true);
 $('search').oninput = renderList;
 $('filter').onchange = renderList;
+$('sort').onchange = renderList;
 
 (async () => {
   await reload();
